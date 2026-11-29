@@ -25,7 +25,8 @@ Or build the image:
 - `GET /version` — compiler + supported IR/schema versions.
 
 `meta` carries `refrain_version`, `ir_version`, `sample_rate_hz`,
-`content_hash` (`sha256:` over the canonical IR bytes), and `bindings`.
+`content_hash` (`sha256:` over the canonical IR bytes), `bindings`, `settings`,
+`amp`, `seeds` and `inputs_fingerprint`.
 
 **Variant baking / `bindings`.** The request may carry
 `"bindings": { "<control>": <value>, ... }` — resolve-time overrides for `mode`
@@ -37,6 +38,33 @@ invalid choice, is a normal `stage: "resolve"` diagnostic (**200**). `meta.bindi
 echoes exactly what was applied (`{}` when none): callers baking variants must
 treat a missing or mismatched echo as failure — an older service image ignores
 unknown request fields and would silently return the default variant.
+
+**Compile-time settings / `settings`.** The request may carry
+`"settings": { "<control>": <number>, ... }` for any declared control that is not a
+mode or placement (those stay in `bindings`). Each value, in the control's declared
+unit (seconds, Hz, uV, plain for percent/number), becomes that control's `default` in
+the compiled IR: filter band edges bake from it, live controls start at it, and a
+value for a seeded control removes that control's `seed`. Omitted / `null` / `{}`
+(or a value equal to the declared default) is byte-identical to today's output.
+`meta.settings` echoes what was applied, the same capability probe as
+`meta.bindings`. Refused settings are a **200** with `ir_json: null` and one
+`stage: "settings"` entry per refused setting:
+
+```json
+{ "stage": "settings", "setting": "smr_reward_pct", "reason": "out_of_range",
+  "allowed": [50.0, 90.0], "message": "setting 'smr_reward_pct' = 95 is outside its range 50 to 90", ... }
+```
+
+`reason` is one of `unknown`, `out_of_range` (with `allowed`), `wrong_type`, `final`
+or `mode_or_placement`; every refused setting is listed, not just the first.
+
+**`meta.inputs_fingerprint`.** `sha256:` over a canonical encoding of everything the
+compile reads: the source (and request-supplied `parents`), the refrain version, the
+sample rate, the amp name, `bindings` and `settings`. Key order and `55` vs `55.0` do
+not move it. Unlike `content_hash`, it is computed from the inputs, so it does not
+depend on the numerical library that bakes filter coefficients — use it as a cache
+key for "has this exact compile been done", and `content_hash` for integrity of the
+bytes. It is present on errors too.
 
 **Integrity / `ir_json_text`.** `content_hash` covers `json.dumps(ir_json, indent=2)` —
 the exact bytes in **`ir_json_text`**, *not* a re-serialization of the `ir_json` object.
@@ -50,3 +78,4 @@ to keep `sha256(bytes) == content_hash` valid it must **forward and store the
 
     refrain compile-json protocol.refrain --sample-rate 250        # prints IR-JSON
     refrain compile-json protocol.refrain --meta                   # prints compile metadata
+    refrain compile-json protocol.refrain --settings settings.json # compile-time settings

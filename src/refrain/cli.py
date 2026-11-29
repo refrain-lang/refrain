@@ -168,16 +168,38 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_compile_json(args: argparse.Namespace) -> int:
+def _cmd_compile_json(args: argparse.Namespace) -> int:  # noqa: PLR0911 — guard clauses
     """Parse + resolve + emit IR-JSON (the portal's phase-1 producer)."""
     path = Path(args.file)
     if not path.exists():
         print(f"error: {path}: no such file", file=sys.stderr)
         return 2
 
+    settings = None
+    if args.settings is not None:
+        settings_path = Path(args.settings)
+        try:
+            settings = json.loads(settings_path.read_text())
+        except FileNotFoundError:
+            print(f"error: {settings_path}: no such settings file", file=sys.stderr)
+            return 2
+        except json.JSONDecodeError as exc:
+            print(f"error: {settings_path}: not valid JSON: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(settings, dict):
+            print(
+                f"error: {settings_path}: settings must be a JSON object "
+                '(e.g. {"reward_pct": 55})',
+                file=sys.stderr,
+            )
+            return 2
+
     library_dirs = [*args.library, *(str(d) for d in default_library_dirs())]
     result = compile_to_ir_json(
-        path.read_text(), sample_rate_hz=args.sample_rate, library_dirs=library_dirs
+        path.read_text(),
+        sample_rate_hz=args.sample_rate,
+        library_dirs=library_dirs,
+        settings=settings,
     )
 
     if result.errors:
@@ -346,6 +368,13 @@ def _build_argparser() -> argparse.ArgumentParser:
     compile_json_cmd.add_argument(
         "--meta", action="store_true",
         help="Print compile metadata (versions, content_hash) instead of the IR-JSON.",
+    )
+    compile_json_cmd.add_argument(
+        "--settings", default=None, metavar="FILE",
+        help=(
+            "JSON object of compile-time settings, {control_name: number}; each "
+            "value becomes that control's default (units: s, Hz, uV, plain)."
+        ),
     )
     compile_json_cmd.add_argument(
         "--library", action="append", default=[], metavar="DIR",

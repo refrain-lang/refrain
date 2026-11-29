@@ -7,6 +7,37 @@ bumps are additive; major bumps may break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- **`settings` on the compile request: any declared control's value, fixed
+  when the protocol is compiled.** `bindings` already chose mode and placement
+  variants; `settings` is the same idea for every other control — `{name:
+  number}`, in the control's declared unit (seconds, Hz, uV, plain for
+  percent/number). The value becomes the control's `default` in the compiled
+  file, so a filter band edge bakes from it and a live control starts at it.
+  A value for a seeded control removes the seed rule: the value replaces the
+  measured baseline, and its warmup check no longer applies. Available on
+  `resolve(..., settings=)`, `compile_to_ir_json(..., settings=)`,
+  `POST /compile` and `refrain compile-json --settings FILE.json`.
+
+  Refused settings come back together, one per setting, as `stage:
+  "settings"` diagnostics carrying `setting`, `reason` (`unknown`,
+  `out_of_range`, `wrong_type`, `final`, `mode_or_placement`) and, for out of
+  range, `allowed: [low, high]`. In Python, `CompileSettingError.issues`.
+
+  No settings, an empty object, or a value equal to the declared default
+  compiles byte-identically to before; no `content_hash` moves. No IR wire
+  change.
+
+- **`meta.settings` and `meta.inputs_fingerprint` on every compile result.**
+  `meta.settings` echoes the applied settings (a capability probe, like
+  `meta.bindings`: an older service drops the field silently).
+  `meta.inputs_fingerprint` is a `sha256:` over the compile's inputs — source,
+  parents, refrain version, sample rate, amp, bindings, settings — in a
+  canonical encoding, so key order and `55` vs `55.0` do not move it. It does
+  not depend on the numerical library that bakes coefficients, which
+  `content_hash` does, so it is the stable key for "this exact compile".
+
 ## [0.27.0] — 2026-11-28
 
 ### Added
