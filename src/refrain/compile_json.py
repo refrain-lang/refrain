@@ -46,7 +46,7 @@ class Diagnostic:
     end_col: int | None = None
     # Set only on a refused compile-time setting (`stage == "settings"`): the
     # setting's name, why it was refused (`unknown`, `out_of_range`,
-    # `wrong_type`, `final`, `mode_or_placement`) and, for `out_of_range`,
+    # `wrong_type`, `final`, `mode_or_placement`, `unused`) and, for `out_of_range`,
     # the allowed `(low, high)` in the control's unit.
     setting: str | None = None
     reason: str | None = None
