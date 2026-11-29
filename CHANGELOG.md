@@ -7,6 +7,8 @@ bumps are additive; major bumps may break compatibility.
 
 ## [Unreleased]
 
+## [0.28.0] — 2026-11-29
+
 ### Added
 
 - **Session length as compile-time controls: `repeat { }` and named phase
