@@ -166,3 +166,19 @@ protocol "p" {
     assert d["in_subset"] is True
     assert d["model"]["thresholds"][0].get("live_tunable") is True
     assert _ir(src) == _ir(render_protocol(d["model"]))
+
+
+# --- session `repeat`: outside the subset, with a reason, never a crash -------
+
+def test_session_repeat_is_reported_outside_the_subset():
+    session = '''
+  session { phases = [
+      phase { name = "warmup"; duration = 90 s; output_muted = true },
+      repeat {
+        count = 2
+        phase = phase { name = "train"; duration = 150 s }
+        rest  = phase { name = "rest"; duration = 60 s; output_muted = true }
+      } ] }'''
+    d = describe_protocol(_proto(session=session))
+    assert d["in_subset"] is False
+    assert "repeat" in d["reason"]
