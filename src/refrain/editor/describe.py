@@ -723,7 +723,14 @@ def _match_block(decl: A.NamedDecl) -> dict:
 def _match_session(block: A.SectionBlock) -> dict:
     phases = []
     for ph in _body_map(block)["phases"].elements:
+        if getattr(ph, "name", None) == "repeat":
+            # Render writes phases out literally; it has no template for a
+            # repeated block, so a staged session stays outside the subset
+            # rather than being flattened (which would drop the count control).
+            raise _NotInSubset("session `repeat` not in subset")
         f = _body_map(ph)
+        if isinstance(f.get("duration"), A.NameRef):
+            raise _NotInSubset("phase duration set by a control not in subset")
         phase = {"name": f["name"].value,
                  "output_muted": bool(getattr(f.get("output_muted"), "value", False))}
         if "duration" in f:                       # absent for open-ended phases
