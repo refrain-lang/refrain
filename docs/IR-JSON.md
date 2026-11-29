@@ -138,6 +138,12 @@ present in the serialized output (verified against `realistic_smr.ir.json`):
 - `topological_order` governs when each derive is evaluated relative to its
   upstream inputs and thresholds.
 
+**Compile-time settings do not change the wire.** A compile with `settings`
+(see [refrain-compiler.md](refrain-compiler.md)) emits the same shape: each set
+control's `default` carries the setting (a `duration` setting as a `"s"` literal),
+coefficients baked from it follow, and a set seeded control has no `seed` key.
+A host cannot tell a setting from an authored default, and does not need to.
+
 ### 3.1 Control `seed` (v0.3)
 
 An entry in `controls` may carry an optional `seed` object, present only

@@ -169,6 +169,52 @@ A `set` placement also gates `reward.continuous`: a continuous reward over a
 replicated set raises `ResolveError` (it needs aggregation — Mode 2b). See SPEC
 §4.9 for the language-side declaration syntax.
 
+### Compile-time settings
+
+`bindings` covers mode and placement controls. Every other declared control —
+`frequency`, `duration`, `voltage`, `temperature`, `percent`, `number` — can be
+given a value when the protocol is compiled, through `settings`:
+
+```python
+ir = resolve(protocol_ast, amp,
+             bindings={"threshold_style": "baseline", "site": "C4"},
+             settings={"smr_lo_hz": 12.5, "smr_reward_pct": 55, "thr_uv": 4.0})
+```
+
+- A value is a plain number in the control's declared unit: seconds for a
+  `duration`, Hz, uV, °C, and unitless for `percent` / `number`.
+- It becomes that control's `default` in the compiled protocol. Anything fixed
+  when compiled (a filter's band edge) is baked from it; a live control starts
+  at it and stays tunable.
+- **A value for a seeded control removes the seed rule.** The value replaces
+  the client's measured baseline, so the compiled file has no `seed` for that
+  control and its warmup-window check is skipped.
+- A value equal to the declared default compiles byte-identically to sending
+  none.
+
+Refused settings raise `CompileSettingError` (a `ResolveError` subclass) with
+one `SettingIssue` per setting, all at once:
+
+```python
+from refrain.resolver import CompileSettingError
+try:
+    ir = resolve(protocol_ast, amp, settings=settings)
+except CompileSettingError as e:
+    for issue in e.issues:
+        show_field_error(issue.setting, issue.reason, issue.allowed, issue.message)
+```
+
+| `reason` | Meaning |
+|---|---|
+| `unknown` | No control of that name is declared. |
+| `out_of_range` | Outside the declared `range`; `allowed` is `(low, high)` in the control's unit. |
+| `wrong_type` | Not a number (strings, booleans, lists are refused). |
+| `final` | The control is `final = true`. |
+| `mode_or_placement` | A mode or placement control: use `bindings`. |
+
+The compile service and `refrain compile-json --settings FILE.json` take the
+same object; see [refrain-compiler.md](refrain-compiler.md).
+
 ---
 
 ## The lifecycle
