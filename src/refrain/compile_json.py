@@ -27,7 +27,7 @@ from .ast import File
 from .compose import ComposeError, ParentLoader, compose, parse_ref
 from .ir_json import effective_channels, ir_to_json_obj
 from .parser import ParseError, parse, parse_file
-from .resolver import ResolveError, resolve
+from .resolver import CompileSettingError, ResolveError, resolve
 
 # Bundled amp profiles ship beside this module (src/refrain/amp_profiles/*.json).
 _AMP_PROFILE_DIR = Path(__file__).resolve().parent / "amp_profiles"
@@ -44,6 +44,13 @@ class Diagnostic:
     col: int | None = None
     end_line: int | None = None
     end_col: int | None = None
+    # Set only on a refused compile-time setting (`stage == "settings"`): the
+    # setting's name, why it was refused (`unknown`, `out_of_range`,
+    # `wrong_type`, `final`, `mode_or_placement`) and, for `out_of_range`,
+    # the allowed `(low, high)` in the control's unit.
+    setting: str | None = None
+    reason: str | None = None
+    allowed: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +84,48 @@ class CompileResult:
 
 def _content_hash(canonical: str) -> str:
     return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _canonical_number(value: object) -> object:
+    """Numbers as floats so `55` and `55.0` fingerprint alike; else as given."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    return float(value)
+
+
+def _inputs_fingerprint(
+    source: str,
+    *,
+    parents: dict[str, str] | None,
+    sample_rate_hz: float | None,
+    amp: str | None,
+    bindings: dict[str, object],
+    settings: dict[str, object],
+) -> str:
+    """A stable key for everything a compile depends on.
+
+    Covers the source (and any request-supplied parents), the compiler
+    version, the sample rate, the amp profile name, the bindings and the
+    settings, in a canonical encoding: key order and `55` vs `55.0` do not
+    move it. Unlike `content_hash` it is computed from the inputs, not the
+    output, so it does not depend on the numerical library that bakes
+    filter coefficients. Two compiles with the same fingerprint on the same
+    build produce the same IR.
+    """
+    def digest(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    payload = {
+        "refrain_version": __version__,
+        "source": digest(source),
+        "parents": {ref: digest(src) for ref, src in (parents or {}).items()},
+        "sample_rate_hz": _canonical_number(sample_rate_hz),
+        "amp": amp,
+        "bindings": bindings,
+        "settings": {k: _canonical_number(v) for k, v in settings.items()},
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=list)
+    return "sha256:" + digest(canonical)
 
 
 @cache
@@ -199,6 +248,7 @@ def compile_to_ir_json(  # noqa: PLR0911 — linear compile pipeline: one guard-
     library_dirs: list[str] | None = None,
     bindings: dict[str, object] | None = None,
     amp: str | None = None,
+    settings: dict[str, object] | None = None,
 ) -> CompileResult:
     # `meta["bindings"]` echoes the applied bindings verbatim ({} when
     # omitted). Consumers use it as a capability gate: an older service that
@@ -210,7 +260,20 @@ def compile_to_ir_json(  # noqa: PLR0911 — linear compile pipeline: one guard-
     # request field and returns fail-closed / literal-only IR with no echo, so a
     # caller reads the echo to confirm its `amp.reference` protocol was resolved
     # against the device it asked for.
+    #
+    # `meta["settings"]` is the same probe for compile-time settings, and
+    # `meta["inputs_fingerprint"]` keys the compile by its inputs (see
+    # `_inputs_fingerprint`); both are present on errors too.
     applied_bindings = dict(bindings or {})
+    applied_settings = dict(settings or {})
+    fingerprint = _inputs_fingerprint(
+        source,
+        parents=parents,
+        sample_rate_hz=sample_rate_hz,
+        amp=amp,
+        bindings=applied_bindings,
+        settings=applied_settings,
+    )
     base_meta: dict[str, Any] = {
         "refrain_version": __version__,
         "ir_version": None,
@@ -218,8 +281,10 @@ def compile_to_ir_json(  # noqa: PLR0911 — linear compile pipeline: one guard-
         "content_hash": None,
         "extends": None,
         "bindings": applied_bindings,
+        "settings": applied_settings,
         "amp": amp,
         "seeds": [],
+        "inputs_fingerprint": fingerprint,
     }
 
     # Resolve the amp *name* to a bundled profile up front. An amp the service
@@ -260,7 +325,22 @@ def compile_to_ir_json(  # noqa: PLR0911 — linear compile pipeline: one guard-
         return CompileResult(None, base_meta, [_located("compose", exc)])
 
     try:
-        ir = resolve(composed, amp=amp_profile, bindings=bindings)
+        ir = resolve(composed, amp=amp_profile, bindings=bindings, settings=settings)
+    except CompileSettingError as exc:
+        return CompileResult(
+            None,
+            base_meta,
+            [
+                Diagnostic(
+                    stage="settings",
+                    message=issue.message,
+                    setting=issue.setting,
+                    reason=issue.reason,
+                    allowed=issue.allowed,
+                )
+                for issue in exc.issues
+            ],
+        )
     except ResolveError as exc:
         return CompileResult(None, base_meta, [_located("resolve", exc)])
 
@@ -298,8 +378,10 @@ def compile_to_ir_json(  # noqa: PLR0911 — linear compile pipeline: one guard-
         "content_hash": _content_hash(canonical),
         "extends": file_ast.protocol.extends,
         "bindings": applied_bindings,
+        "settings": applied_settings,
         "amp": amp,
         "seeds": seeds,
+        "inputs_fingerprint": fingerprint,
     }
     schema_error = _validate(obj) if validate else None
     return CompileResult(

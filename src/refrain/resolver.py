@@ -152,6 +152,43 @@ class ResolveError(Exception):
             super().__init__(message)
 
 
+@dataclass(frozen=True)
+class SettingIssue:
+    """One refused compile-time setting.
+
+    `reason` is one of `unknown` (no such control), `out_of_range` (outside
+    the declared range; `allowed` carries `(low, high)` in the control's
+    unit), `wrong_type` (not a number), `final` (the control is `final`) or
+    `mode_or_placement` (those are set through `bindings`).
+    """
+
+    setting: str
+    reason: str
+    message: str
+    allowed: tuple[float, float] | None = None
+
+
+class CompileSettingError(ResolveError):
+    """One or more compile-time settings were refused; `issues` lists each."""
+
+    def __init__(self, issues: list[SettingIssue]):
+        self.issues = list(issues)
+        super().__init__("; ".join(i.message for i in self.issues))
+
+
+# Compile-time settings are numbers in the control's declared unit. One unit
+# per kind, so a setting never carries a unit of its own: durations are
+# seconds, frequencies Hz, voltages uV.
+_SETTING_KINDS = ("frequency", "duration", "voltage", "temperature", "percent", "number")
+
+
+def _setting_unit_value(n: IRNumberLit) -> float:
+    """A literal's value in the unit a setting is given in."""
+    if n.dims == TIME:
+        return _to_milliseconds(n) / 1000.0
+    return float(n.value)
+
+
 class ResolveWarning(UserWarning):
     """A protocol that resolves, but whose source says less than it means.
 
@@ -245,10 +282,17 @@ _KNOWN_OUTPUTS = _ANALOG_OUTPUTS | _EVENT_OUTPUTS
 class _Resolver:
     """Single-use resolver: instantiate with the file AST, call `resolve()`."""
 
-    def __init__(self, file_ast: A.File, amp: AmpProfile | None, bindings: dict | None = None):
+    def __init__(
+        self,
+        file_ast: A.File,
+        amp: AmpProfile | None,
+        bindings: dict | None = None,
+        settings: dict | None = None,
+    ):
         self.file = file_ast
         self.amp = amp
         self.bindings: dict = bindings or {}
+        self.settings: dict = settings or {}
 
         # Section-block AST snapshots (one each, last-wins per spec
         # composition default; composition isn't here yet so just first-wins).
@@ -1718,11 +1762,101 @@ class _Resolver:
                 )
             self.controls[stmt.target] = self._resolve_control(stmt.target, stmt.value)
             self._topo.append(f"control/{stmt.target}")
+        self._apply_settings()
         # Eagerly validate set placements — they may not be referenced in
         # any montage/requires, but override bindings must still be checked.
         for ctrl_name, ctrl in self.controls.items():
             if ctrl.type_kind == "placement" and ctrl.kind == "set":
                 self._bound_placement_value(ctrl_name)
+
+    def _apply_settings(self) -> None:
+        """Make each compile-time setting its control's default.
+
+        Runs straight after the controls resolve, before anything reads a
+        default, so every slot fixed when compiled (a filter band edge) bakes
+        from the setting and every live slot starts at it. A setting for a
+        seeded control drops the seed rule: the program's value replaces the
+        measured baseline, so there is nothing left to seed or to check
+        against the warmup.
+
+        Every refused setting is collected and raised together, one
+        `SettingIssue` each, so a caller can show them all at once.
+        """
+        if not self.settings:
+            return
+        issues: list[SettingIssue] = []
+        blocks = {
+            stmt.target: stmt.value
+            for stmt in (self.controls_ast.body if self.controls_ast else ())
+            if isinstance(stmt, A.Assignment) and isinstance(stmt.value, A.BlockExpr)
+        }
+        for name, value in self.settings.items():
+            issue = self._apply_setting(name, value, blocks.get(name))
+            if issue is not None:
+                issues.append(issue)
+        if issues:
+            raise CompileSettingError(issues)
+
+    def _apply_setting(self, name: str, value: object, block) -> SettingIssue | None:
+        ctrl = self.controls.get(name)
+        if ctrl is None:
+            settable = sorted(
+                n for n, c in self.controls.items() if c.type_kind in _SETTING_KINDS
+            )
+            return SettingIssue(
+                name, "unknown",
+                f"setting {name!r} does not name a declared control; "
+                f"settable controls: {settable}",
+            )
+        if ctrl.type_kind in ("mode", "placement"):
+            return SettingIssue(
+                name, "mode_or_placement",
+                f"setting {name!r} is a {ctrl.type_kind} control; pass it in "
+                "`bindings`, not `settings`",
+            )
+        fields = self._assignments_dict(block.body) if block is not None else {}
+        if self._bool_field(fields, "final", default=False):
+            return SettingIssue(
+                name, "final", f"setting {name!r}: the control is final and cannot be set",
+            )
+        if (ctrl.type_kind not in _SETTING_KINDS
+                or isinstance(value, bool) or not isinstance(value, (int, float))):
+            return SettingIssue(
+                name, "wrong_type",
+                f"setting {name!r} must be a number in the control's unit "
+                f"(got {value!r})",
+            )
+        number = float(value)
+        lo, hi = ctrl.range_low, ctrl.range_high
+        if isinstance(lo, IRNumberLit) and isinstance(hi, IRNumberLit):
+            allowed = (_setting_unit_value(lo), _setting_unit_value(hi))
+            if not allowed[0] <= number <= allowed[1]:
+                return SettingIssue(
+                    name, "out_of_range",
+                    f"setting {name!r} = {value!r} is outside its range "
+                    f"{allowed[0]:g} to {allowed[1]:g}",
+                    allowed=allowed,
+                )
+        self.controls[name] = replace(ctrl, default=self._setting_literal(ctrl, number))
+        self._pending_seeds.pop(name, None)
+        return None
+
+    @staticmethod
+    def _setting_literal(ctrl: IRControl, number: float) -> IRNumberLit:
+        """The new default, spelled in the unit the old one used.
+
+        A value equal to the declared default yields the declared literal
+        itself, so it compiles byte-identically to sending no setting.
+        """
+        old = ctrl.default
+        if isinstance(old, IRNumberLit) and _setting_unit_value(old) == number:
+            return old
+        if ctrl.dims == TIME:
+            return IRNumberLit(value=number, dims=TIME, unit="s")
+        unit = old.unit if isinstance(old, IRNumberLit) else None
+        if unit is None and ctrl.type_kind in ("frequency", "voltage"):
+            unit = "Hz" if ctrl.type_kind == "frequency" else "uV"
+        return IRNumberLit(value=number, dims=ctrl.dims, unit=unit)
 
     def _validate_bindings(self) -> None:
         """Every resolve-time binding must name a declared mode or placement
@@ -4364,6 +4498,7 @@ def resolve(
     amp: AmpProfile | None = None,
     *,
     bindings: dict[str, object] | None = None,
+    settings: dict[str, object] | None = None,
     parent_loader: ParentLoader | None = None,
 ) -> IRProtocol:
     """Resolve a parsed `File` AST into an `IRProtocol`.
@@ -4384,6 +4519,14 @@ def resolve(
     the control's ``allowed`` set and the amp's channels, and a ``final``
     control rejects any override. See ``docs/EMBEDDING.md`` for the host
     deploy-binding recipe.
+
+    Pass ``settings`` to set any other declared control's value at compile
+    time: ``{name: number}``, the number in the control's declared unit
+    (seconds for a duration, Hz, uV, plain for percent/number). Each value
+    becomes that control's ``default`` — slots fixed when compiled bake from
+    it, live slots start at it — and a value for a seeded control removes
+    its seed rule. Refused settings raise ``CompileSettingError`` (a
+    ``ResolveError``) listing every one.
 
     Pass a `parent_loader` (typically built via
     `refrain.compose.filesystem_loader([...])`) if the protocol uses
@@ -4410,7 +4553,7 @@ def resolve(
     # the per-site set axis — composing into the band × channel cross product.
     composed = band_fan_out(composed)
     composed = fan_out(composed, bindings or {}, amp=amp)
-    return _Resolver(composed, amp, bindings).resolve()
+    return _Resolver(composed, amp, bindings, settings).resolve()
 
 
-__all__ = ["resolve", "ResolveError"]
+__all__ = ["resolve", "ResolveError", "CompileSettingError", "SettingIssue"]
