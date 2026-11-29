@@ -9,6 +9,20 @@ bumps are additive; major bumps may break compatibility.
 
 ### Added
 
+- **Session length as compile-time controls: `repeat { }` and named phase
+  durations.** A phase's `duration` may name a `duration` control, and a
+  `repeat { count; phase; rest? }` entry in `session.phases` repeats a phase
+  `count` times (a whole number, or a `number` control), with an optional
+  rest between repetitions but not after the last. The resolver expands it to
+  literal phases numbered from 1 (`block1, rest1, block2, ...`) before any
+  seed, reseed or staging check, so those checks see what will run. With
+  `settings`, block length and count become ordinary compile-time settings
+  (`{"block_len": 240, "block_count": 3}`), validated against each control's
+  range. Controls in session slots must not be `live_tunable`. No grammar
+  change (`repeat` is a named block) and no IR wire change: `session.phases`
+  stays a flat literal list. The visual editor reports a protocol using
+  `repeat` as outside its editable subset. See SPEC §4.10.1.
+
 - **`settings` on the compile request: any declared control's value, fixed
   when the protocol is compiled.** `bindings` already chose mode and placement
   variants; `settings` is the same idea for every other control — `{name:

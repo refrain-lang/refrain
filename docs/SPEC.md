@@ -953,6 +953,51 @@ session {
 }
 ```
 
+#### 4.10.1 Session length as compile-time controls
+
+A protocol can make its session length a setting. A phase's `duration` may name a
+`duration` control instead of a literal, and a `repeat { }` entry in `phases`
+repeats a phase a set number of times:
+
+```refrain
+controls {
+  block_len   = duration { default = 5 min; range = (2 min, 10 min); label = "Block length" }
+  block_count = number   { default = 4;     range = (1, 8);           label = "Blocks" }
+}
+session {
+  phases = [
+    phase { name = "warmup"; duration = 120 s; output_muted = true },
+    repeat {
+      count = block_count
+      phase = phase { name = "block"; duration = block_len; mode = timed_with_floor }
+      rest  = phase { name = "rest";  duration = 2 min;     output_muted = true }
+    },
+    phase { name = "cooldown"; duration = 30 s; output_muted = true },
+  ]
+}
+```
+
+- **`repeat { count; phase; rest? }`.** `count` is a whole number of at least 1, or
+  names a `number` control whose value is one. `phase` is the phase to repeat; `rest`,
+  optional, follows every repetition except the last. Both are ordinary
+  `phase { }` blocks. A `repeat` cannot nest, and takes no other fields.
+- **Expansion.** The resolver replaces `repeat` with literal phases numbered from 1:
+  the example above becomes `warmup, block1, rest1, block2, rest2, block3, rest3,
+  block4, cooldown`. Expansion happens before any check that reads the phase list
+  (seed windows against the warmup, `reseed`, block staging), so those checks see
+  exactly what will run. A generated name that collides with another phase's name is
+  an error.
+- **Controls in session slots are compile-time only.** `phase.duration` may name a
+  `duration` control and `repeat.count` a `number` control, and neither may be
+  `live_tunable`: the phase list is settled when the protocol is compiled and a
+  running session cannot change it. No other session field takes a control.
+- **Setting them.** Like any other control, their values can be given at compile time
+  through `settings` (EMBEDDING.md, "Compile-time settings"); a duration setting is in
+  seconds. A count that is not a whole number is refused as a setting error.
+- **Output.** IR-JSON's `session.phases` is unchanged: a flat list of literal
+  phases with `duration_ms`. The controls themselves are emitted like any other
+  control, carrying the value the session was built from.
+
 ### 4.11 `custom`
 
 Escape-hatch declaration of an external Python primitive.

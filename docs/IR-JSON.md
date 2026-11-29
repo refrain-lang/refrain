@@ -144,6 +144,11 @@ control's `default` carries the setting (a `duration` setting as a `"s"` literal
 coefficients baked from it follow, and a set seeded control has no `seed` key.
 A host cannot tell a setting from an authored default, and does not need to.
 
+**Session length controls do not change the wire either.** A protocol whose phases
+use `repeat { }` or a `duration` control (SPEC §4.10.1) compiles to the same flat
+`session.phases` of literal `duration_ms` entries as one that writes every phase
+out; the repeated phases arrive already numbered (`block1`, `rest1`, ...).
+
 ### 3.1 Control `seed` (v0.3)
 
 An entry in `controls` may carry an optional `seed` object, present only
