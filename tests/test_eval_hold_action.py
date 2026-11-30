@@ -98,14 +98,32 @@ SESSION = '''  session {
 '''
 REST = (2 * RATE, 3 * RATE)
 
+# Two blocks: both channels live for 1 s, then 1 s in which only
+# `audio_chime` is, so `audio_gain` is an inactive channel and reads 0, then
+# both again. The first second gives the held value something non-zero to be,
+# so the test can tell "the inactive samples updated it to 0" from "they were
+# skipped and the hold kept the value from before".
+BLOCKS = '''  block "chime_only" { output = ["audio_chime"] }
+  block "both"       { output = ["audio_gain", "audio_chime"] }
+  session {
+    phases = [
+      phase { name = "p0"; duration = 1 s;  block = "both" },
+      phase { name = "p1"; duration = 1 s;  block = "chime_only" },
+      phase { name = "p2"; duration = 60 s; block = "both" },
+    ]
+  }
+'''
+SWITCH = 2 * RATE
+
 
 def _action(kind: str) -> str:
     return "flag()" if kind == "flag" else f"{kind}(release: 100 ms)"
 
 
-def _ir(a: str = "flag", b: str = "flag", *, session: bool = False):
+def _ir(a: str = "flag", b: str = "flag", *, session: bool | str = False):
+    tail = {False: "", True: SESSION, "blocks": BLOCKS}[session]
     src = (PROTOCOL.replace("A_ACTION", _action(a)).replace("B_ACTION", _action(b))
-           .replace("SESSION", SESSION if session else ""))
+           .replace("SESSION", tail))
     return resolve(parse(src), AMP)
 
 
@@ -296,6 +314,25 @@ def test_an_output_muted_phase_wins_over_a_hold(backend):
             assert np.all(out[REST[1]:REST[1] + 50 + RELEASE] == 0.0)
     # The second case, stated plainly.
     assert np.all(out[REST[1]:REST[1] + 50 + RELEASE] == free[REST[0] - 51])
+
+
+def test_a_channel_switched_on_during_a_hold_holds_zero_until_release(backend):
+    """An inactive channel is silenced like an output-muted phase: it reads 0,
+    and since no gate is up its samples update the held value — to 0. So a
+    channel a block change switches on while a hold is up holds 0 until the
+    hold releases, then follows the signal."""
+    inactive = np.zeros(N, dtype=bool)
+    inactive[SWITCH - RATE:SWITCH] = True
+    a_spans = [(SWITCH - 100, SWITCH + 60)]
+    sig = _signal(a_spans)
+    free = _free(backend, sig, session="blocks")
+    assert np.all(free[inactive] == 0.0) and np.all(free[~inactive] > 0.0)
+    out = _run(backend, _ir("hold", session="blocks"), sig)[0]["output/audio_gain"]
+    release = SWITCH + 60 + RELEASE
+    assert free[SWITCH - RATE - 1] > 0.0  # what skipping the update would hold
+    assert np.all(out[SWITCH - RATE:release] == 0.0)
+    assert np.array_equal(out[release:], free[release:])
+    assert np.array_equal(out, _model(free, _gate(a_spans), NONE, inactive))
 
 
 def test_a_hold_from_the_first_sample_holds_zero(backend):

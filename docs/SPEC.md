@@ -392,7 +392,7 @@ inhibit "blink" {
 - **The gate is `mute`'s.** Asserted while the inhibit is active and for `release` after it clears.
 - **While a hold gate is up**, every value output (`audio_gain`, any channel bound to a number) emits the value it emitted at the **most recent sample at which neither a `mute`/`freeze` gate nor a `hold` gate was up**. If there is no such sample yet, it emits 0. Event outputs do not fire while held: there is no event to repeat.
 - **Zero wins.** A sample a `mute` or `freeze` gate is up on, a sample of an `output_muted` phase, and a channel outside the active block's `outputs` all read 0, hold or no hold.
-- **Consequences of the rule, stated so no one has to derive them.** A mute during a hold silences. A hold that outlasts a mute resumes the value from before both began, never the mute's zero, because samples under a mute never update the held value. An `output_muted` phase is different: no gate is up during it, so its samples do update the held value, to the 0 they emitted — a hold that trips inside a rest and runs past its end holds 0 until it releases, which is what the trainee was last hearing.
+- **Consequences of the rule, stated so no one has to derive them.** A mute during a hold silences. A hold that outlasts a mute resumes the value from before both began, never the mute's zero, because samples under a mute never update the held value. A silenced sample is different: an `output_muted` phase, or a channel outside the active block's `outputs`, has no gate up, so its samples do update the held value, to the 0 they emitted. A hold that trips inside a rest and runs past its end holds 0 until it releases, which is what the trainee was last hearing; likewise a channel that a block change switches on while a hold is up holds 0 until the hold releases, whatever it emitted before it was switched off.
 - **The held value is per output channel and carried across chunks**, so it does not depend on how the host chunks input.
 - **`release` is required** and must be a duration with a time unit; `hold` takes no other argument. (`mute` and `freeze` are more lenient for historical reasons; `hold` is new and does not inherit that.)
 - **Block scoping** (`block.inhibits`) applies to `hold` exactly as to `mute`.
@@ -1433,7 +1433,7 @@ The keyset is derived from the resolved IR's named entities, with a uniform `<ki
 | `threshold/<name>` | float | current adaptive threshold value (last sample) |
 | `inhibit/<name>` | boolean | whether this inhibit is currently active |
 | `muted` | boolean | a `mute`/`freeze` gate is up: every output reads 0 |
-| `held` | boolean | a `hold` gate is up: value outputs repeat their held value, events do not fire (§4.6). Always present |
+| `held` | boolean | a `hold` gate is up: value outputs repeat their held value, events do not fire (§4.6). Always present. Not `current_phase()["held"]`, which reports a host phase hold (§7.1) |
 | `reward/continuous` | float | the `reward.continuous` value *before* output-stage gating |
 | `reward/event` | boolean | whether the dwell event fired *any* sample in this chunk |
 | `reward/event.holds` | boolean | whether the dwell condition is currently held |

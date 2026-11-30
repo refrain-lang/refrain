@@ -1209,9 +1209,14 @@ class _Resolver:
                 f"a time unit, e.g. `release: 200 ms`",
                 loc=action_ir.loc,
             )
-        if release.value < 0:
+        # Zero is refused, not just negatives. The two engines read a release
+        # of 0 differently — the Python evaluator treats it as unset and falls
+        # back to 200 ms, the Rust core keeps 0 — and a hold with no hangover
+        # chatters across its threshold, which is the failure a release is for.
+        if release.value <= 0:
             raise ResolveError(
-                f"inhibit \"{name}\": hold release must not be negative",
+                f"inhibit \"{name}\": hold release must be longer than zero "
+                f"(got {release.value:g} {release.unit}), e.g. `release: 200 ms`",
                 loc=action_ir.loc,
             )
         return _to_milliseconds(release)

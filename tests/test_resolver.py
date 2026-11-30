@@ -1752,7 +1752,10 @@ def test_kind_artifact_resolves_on_a_hold_inhibit():
     ("hold(200 ms)", "needs `release:"),
     ("hold(release: 3)", "duration"),
     ("hold(release: 200 ms, attack: 50 ms)", "attack"),
-    ("hold(release: -5 ms)", "negative"),
+    ("hold(release: -5 ms)", "longer than zero"),
+    # 0 is refused rather than passed on: the Python evaluator reads a release
+    # of 0 as "unset" and falls back to 200 ms, the Rust core keeps it as 0.
+    ("hold(release: 0 ms)", "longer than zero"),
 ])
 def test_a_hold_without_a_valid_release_is_refused(action, says):
     with pytest.raises(ResolveError) as exc:

@@ -424,9 +424,11 @@ muting on it resets a hold exactly as it did before the label existed
 **The key is emitted only when the source declared it.** An unlabelled inhibit
 has no `kind` key at all, rather than `"kind": null` — an unconditional null
 would be a new key in every document in the corpus and would move every pinned
-IR hash for a field that says nothing. The label is legal only on an inhibit
-whose action is `mute` or `freeze`; on `flag` it is refused at resolve time,
-because a flag does not stop any clock for a label to be read off.
+IR hash for a field that says nothing. Both labels are legal on an inhibit
+whose action is `mute`, `freeze` or `hold` (v0.9, §3.8). On `flag`,
+`"artifact"` is legal from v0.7 — it marks the samples unobservable without
+gating the output — and `"trained"` is refused at resolve time, because a flag
+neither gates the output nor changes scoring, so that label would do nothing.
 
 **Version gate.** `_protocol_ir_version()` returns `"0.6"` when any inhibit's
 `kind` is `"artifact"`. `"trained"` and an absent label do **not** bump the
