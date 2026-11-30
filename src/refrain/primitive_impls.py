@@ -1487,6 +1487,14 @@ class FreezeAction:
         return active
 
 
+class HoldAction(MuteAction):
+    """`hold(release)` — the same gate as `MuteAction` (inhibit active, plus a
+    `release` hangover), applied differently: while it is asserted the
+    evaluator repeats each value channel's last ungated value instead of
+    zeroing it. The gate is all this class owns; the held value is per output
+    channel, so the evaluator carries it (`Evaluator._held_values`)."""
+
+
 class FlagAction:
     """`flag()` — telemetry-only inhibit; never modifies output."""
 
@@ -2031,6 +2039,11 @@ def make_action(
             release_ms=float(static_args.get("release_ms", 200.0)),
             sample_rate_hz=sample_rate_hz,
         )
+    if callee == "hold":
+        return HoldAction(
+            release_ms=float(static_args.get("release_ms", 200.0)),
+            sample_rate_hz=sample_rate_hz,
+        )
     if callee == "flag":
         return FlagAction()
     raise NotImplementedError(f"no action impl for {callee!r}")
@@ -2053,6 +2066,7 @@ __all__ = [
     "FlagAction",
     "FreezeAction",
     "HilbertFirImpl",
+    "HoldAction",
     "HilbertIirAllpassImpl",
     "IdentityImpl",
     "InsideImpl",

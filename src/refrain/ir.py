@@ -211,7 +211,7 @@ class IRInhibit:
     canonical_name: str    # "inhibit/<name>"
     metric: IRExpr         # typically a bandpower() call
     threshold: IRCall      # absolute() / percentile() etc.
-    action_kind: str       # "mute" | "freeze" | "flag"
+    action_kind: str       # "mute" | "freeze" | "hold" | "flag"
     action_release_ms: float | None
     final: bool            # §11.4 — children cannot override or remove
     loc: Loc | None = None

@@ -657,7 +657,10 @@ def test_the_muted_tap_keyset_is_unchanged(backend):
         "input/trained", "input/muscle",
         "derive/level", "derive/emg_level",
         "threshold/t",
-        "inhibit/emg", "muted",
+        # `held` arrived later, with the `hold` action, and is present on
+        # every protocol whatever its inhibits — so it does not tell a host
+        # anything was declared here either.
+        "inhibit/emg", "muted", "held",
         "reward/condition[0]", "reward/event", "reward/event.holds",
         "output/chime", "output/gain",
         "phase/index", "phase/output_muted",

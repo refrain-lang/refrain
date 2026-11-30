@@ -267,7 +267,19 @@ def _protocol_ir_version(ir: IRProtocol, ctx: _EmitCtx) -> str:
     has to move even though the schema does not. v0.7 is a byte-for-byte copy
     of v0.6 but for the version string, which is the point: it exists so an
     older engine refuses the document instead of mis-scoring it.
+
+    An inhibit whose action is `hold(...)` emits v0.9. `action_kind` is a free
+    string in every schema, so a 0.8 document could carry `"hold"` byte for
+    byte, but no 0.8 engine runs it as written: the Rust core of 0.28 panics
+    building an inhibit whose action it does not know, and the Python
+    evaluator of 0.28 quietly treats an unknown action as `flag()`, so the
+    tone would follow the artifact instead of holding. A refusal at load, with
+    the unknown-version message, is the clean form of both. Again a
+    byte-for-byte copy of the previous schema but for the version string.
+    Every protocol without a `hold` keeps the version it had.
     """
+    if any(ih.action_kind == "hold" for ih in ir.inhibits.values()):
+        return "0.9"
     if any(ih.exempt for ih in ir.inhibits.values()):
         return "0.8"
     if any(

@@ -1127,3 +1127,15 @@ def test_every_in_repo_protocol_in_the_subset_round_trips(path):
         if not d["in_subset"]:
             pytest.skip(f"out of subset: {d['reason']}")
         assert _ir(src) == _ir(render_protocol(d["model"]))
+
+
+def test_an_inhibit_whose_action_is_a_hold_is_not_in_the_subset():
+    """The block renders `mute(release: ...)` only, and here a re-render would
+    change the behaviour, not just the spelling: a hold keeps the tone where a
+    mute silences it."""
+    src = ALL_FOUR.replace("action    = mute(release: 200 ms)",
+                           "action    = hold(release: 200 ms)")
+    assert src != ALL_FOUR
+    d = describe_protocol(src)
+    assert d["in_subset"] is False
+    assert "hold" in d["reason"] and "mute" in d["reason"], d["reason"]

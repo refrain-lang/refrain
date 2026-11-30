@@ -14,7 +14,7 @@ without depending on the Python parser or SciPy.
 |---|---|
 | Baseline version | `"0.1"` (emitted when a protocol uses no composite, staging, or seeding features) |
 | Source constant | `IR_JSON_VERSION = "0.1"` in `src/refrain/ir_json.py` |
-| Schemas | `src/refrain/schema/ir-json-v0.1.schema.json`, `ir-json-v0.2.schema.json`, `ir-json-v0.3.schema.json`, `ir-json-v0.4.schema.json`, `ir-json-v0.5.schema.json`, `ir-json-v0.6.schema.json` |
+| Schemas | `src/refrain/schema/ir-json-v0.1.schema.json`, `ir-json-v0.2.schema.json`, `ir-json-v0.3.schema.json`, `ir-json-v0.4.schema.json`, `ir-json-v0.5.schema.json`, `ir-json-v0.6.schema.json`, `ir-json-v0.7.schema.json`, `ir-json-v0.8.schema.json`, `ir-json-v0.9.schema.json` |
 
 The emitter tags the wire object with the lowest version whose fields it
 actually used, not a single fixed constant: `"0.1"` for most protocols,
@@ -27,7 +27,9 @@ taps (§3.3 below covers the last of the three), and `"0.6"` for a protocol
 whose hold forgives a dip (§3.4 below), whose inhibit is labelled
 `kind = "artifact"` (§3.5 below), whose seed rule carries a `scale` other
 than `1.0` (§3.6 below), or whose block re-seeds a control at its boundary
-(§3.7 below). Each version's schema is a
+(§3.7 below). `"0.7"` and `"0.8"` carry an artifact-labelled `flag()` and an
+inhibit `exempt` list (`docs/SPEC.md` §4.6), and `"0.9"` an inhibit whose
+action is `hold` (§3.8 below). Each version's schema is a
 superset of the previous one's fields. This document otherwise describes the
 `"0.1"` shape; §3.1 through §3.7 cover the `"0.3"`, `"0.4"`, `"0.5"` and
 `"0.6"` additions.
@@ -115,7 +117,7 @@ present in the serialized output (verified against `realistic_smr.ir.json`):
 
 | Key | JSON type | Meaning |
 |---|---|---|
-| `refrain_ir_version` | `"0.1"` \| `"0.2"` \| `"0.3"` \| `"0.4"` \| `"0.5"` \| `"0.6"` (string) | Wire-format version. Emitted by `_protocol_ir_version()` (`src/refrain/ir_json.py`) as the lowest version that represents the protocol: `"0.6"` when any one of four things is true — some hold's `tolerance` bakes to **one or more samples** at this document's rate (a tolerance that rounds to zero forgives nothing, emits no field, and does not bump the version), some inhibit's `kind` is `"artifact"` (`"trained"` and unlabelled do not bump it), some seed rule's `scale` differs from `1.0` (an omitted `scale`, and an explicit `1.0`, do not), or some block's `reseed` is non-empty (an absent `reseed` emits no key and does not bump it) — else `"0.5"` for complex FIR taps, else `"0.4"` for autopilot/named-check features, else `"0.3"` for a control baseline-seed rule, else `"0.2"` for composite/staging features, else `"0.1"`. Runtimes accept `SUPPORTED_IR_VERSIONS`: `"0.1"`, `"0.2"`, `"0.3"`, `"0.4"`, `"0.5"`, `"0.6"`. |
+| `refrain_ir_version` | `"0.1"` \| `"0.2"` \| `"0.3"` \| `"0.4"` \| `"0.5"` \| `"0.6"` \| `"0.7"` \| `"0.8"` \| `"0.9"` (string) | Wire-format version. Emitted by `_protocol_ir_version()` (`src/refrain/ir_json.py`) as the lowest version that represents the protocol: `"0.9"` when some inhibit's action is `hold` (§3.8); `"0.8"` / `"0.7"` for an inhibit `exempt` list / an artifact-labelled `flag()`; else `"0.6"` when any one of four things is true — some hold's `tolerance` bakes to **one or more samples** at this document's rate (a tolerance that rounds to zero forgives nothing, emits no field, and does not bump the version), some inhibit's `kind` is `"artifact"` (`"trained"` and unlabelled do not bump it), some seed rule's `scale` differs from `1.0` (an omitted `scale`, and an explicit `1.0`, do not), or some block's `reseed` is non-empty (an absent `reseed` emits no key and does not bump it) — else `"0.5"` for complex FIR taps, else `"0.4"` for autopilot/named-check features, else `"0.3"` for a control baseline-seed rule, else `"0.2"` for composite/staging features, else `"0.1"`. Runtimes accept `SUPPORTED_IR_VERSIONS`: `"0.1"` through `"0.9"`. |
 | `name` | `string \| null` | Protocol name (`smr_cz_v1`, etc.). |
 | `extends` | `string \| null` | Parent protocol name, if any. |
 | `sample_rate_hz` | number | Baked runtime sample rate (host choice, ≥ `requires.sample_rate_min_hz`). |
@@ -552,6 +554,38 @@ re-measuring would train against a threshold set from a state the trainee has
 since left — and it would hold streaks banked against the old threshold across
 the boundary. `SUPPORTED_IR_VERSIONS` in `refrain-core/src/ir.rs` includes
 `"0.6"`; an older core refuses the document at load instead.
+
+### 3.8 Hold action (v0.9)
+
+No new field: a new value, `"hold"`, for an inhibit's existing `action_kind`,
+with its release in the existing `action_release_ms`.
+
+```json
+"inhibits": {
+  "blink": {
+    "canonical_name": "inhibit/blink",
+    "metric": { "node": "call", "callee": "rectify", "args": [ "..." ] },
+    "threshold": { "node": "call", "callee": "absolute", "args": [ "..." ] },
+    "action_kind": "hold",
+    "action_release_ms": 200.0,
+    "final": false
+  }
+}
+```
+
+While the gate is up (active, or within `action_release_ms` after) every
+value output repeats the value it emitted at the most recent sample with no
+`mute`/`freeze` and no `hold` gate up, instead of reading 0; event outputs do
+not fire. `docs/SPEC.md` §4.6 has the precedence rules.
+
+**Version gate.** `_protocol_ir_version()` returns `"0.9"` when any inhibit's
+`action_kind` is `"hold"`, ahead of every other test. `action_kind` is a free
+string in every schema, so a 0.8 document could carry the value byte for
+byte; the version moves because no 0.8 engine runs it as written. A 0.28 Rust
+core refuses the `"0.9"` tag at load, and handed the same document re-tagged
+`"0.8"` it fails to construct the evaluator (`unsupported inhibit action
+"hold"`). The v0.9 schema is a copy of v0.8's but for the version string.
+Every protocol without a `hold` keeps a byte-identical IR-JSON and version.
 
 ---
 

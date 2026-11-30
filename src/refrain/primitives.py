@@ -846,6 +846,19 @@ _FREEZE = PrimitiveSpec(
     doc="Gate output to zero exactly as `mute` does; release after `release`.",
 )
 
+_HOLD = PrimitiveSpec(
+    name="hold",
+    category="inhibit_action",
+    signatures=(
+        Signature(
+            params=(ParamSpec("release", "duration"),),
+            output=lambda args: BOOLEAN_STREAM,
+        ),
+    ),
+    budget=ResourceBudget(state_kb=0, worst_case_us=0),
+    doc="Hold each value output at its last ungated value; release after `release`.",
+)
+
 _FLAG = PrimitiveSpec(
     name="flag",
     category="inhibit_action",
@@ -911,6 +924,7 @@ _REGISTRY: dict[str, PrimitiveSpec] = {
         _PERCENTILE,
         _MUTE,
         _FREEZE,
+        _HOLD,
         _FLAG,
         _RATIO,
     ]

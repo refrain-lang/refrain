@@ -7,6 +7,51 @@ bumps are additive; major bumps may break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- **`action = hold(release: <duration>)`: an inhibit that suspends feedback
+  where it was.** `mute` and `freeze` answer an artifact with silence, so a
+  blink that drives a 4-7 Hz envelope from ~4 uV to ~16 uV either dips a
+  theta-down tone to ~0.08 for half a second or, muted, cuts it. A `hold`
+  gate (the same gate as `mute`: active, plus `release` after) keeps every
+  value output at the value it emitted at the most recent sample with
+  neither a `mute`/`freeze` nor a `hold` gate up — 0 if there is none yet —
+  and stops event outputs firing. A `mute`/`freeze` gate, an `output_muted`
+  phase and an inactive block all win and read 0, so a mute during a hold
+  silences, and a hold that outlasts a mute resumes the value from before
+  both rather than the mute's zero. `release` is required and must be a
+  duration with a unit; nothing else is accepted (stricter than `mute`, which
+  silently falls back to 200 ms on a missing or unitless release). Block
+  scoping, `kind` and `exempt` apply exactly as on `mute`, and scoring does
+  not change: a held sample fails a hold bound in `output { }` and counts as
+  gated to the autopilot advisor exactly as a muted one does, and with
+  `kind = "artifact"` it is unobservable. Both engines agree sample for
+  sample. See SPEC §4.6.
+
+  **`freeze` is unchanged.** It still gates the output to zero exactly as
+  `mute` does, as specified since 0.25.0. `hold` is a separate action, so no
+  existing protocol changes meaning.
+
+- **A `held` tap**, always present beside `muted` (`false` with no `hold`
+  inhibit). `muted` keeps its exact meaning and values: a `mute` or `freeze`
+  gate is up and every output reads 0. A hold alone does not set it, so a host
+  that shows an artifact indicator off `muted` needs to read `held` too. The
+  committed tap golden vectors (`refrain-core/tests/fixtures/*.taps.json`)
+  were regenerated for the new key; the diff adds `"held": 0.0` to every
+  snapshot and changes nothing else.
+
+- **IR-JSON 0.9**, emitted only by a protocol with a `hold` inhibit
+  (`action_kind = "hold"`); every other protocol emits the version and bytes
+  it did before. The schema is a copy of 0.8's but for the version string. A
+  0.28 Rust core refuses a 0.9 document at load with its unknown-version
+  error; handed the same document re-tagged 0.8 it fails to construct the
+  evaluator (`unsupported inhibit action "hold"`), which is why the version
+  moves.
+
+- **The protocol editor reports a `hold` inhibit as out of subset.** Its
+  inhibit block renders only `mute(release: ...)`, and re-rendering a hold as
+  a mute would turn a held tone into silence.
+
 ## [0.28.0] — 2026-11-29
 
 ### Added

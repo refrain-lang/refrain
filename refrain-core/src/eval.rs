@@ -533,8 +533,9 @@ fn apply_binop(op: &str, x: f64, y: f64) -> f64 {
 
 // --- Inhibit gate ---------------------------------------------------------
 
-/// Output-mute hangover state machine, mirroring `MuteAction`/`FreezeAction`
-/// in `primitive_impls.py` (both use the identical gate for output-muting).
+/// Output-gate hangover state machine, mirroring `MuteAction`/`FreezeAction`/
+/// `HoldAction` in `primitive_impls.py` (all three use the identical gate; a
+/// hold differs only in what the output stage does while it is asserted).
 /// Modeled on the stateful `Dwell` tracker: per sample, an active inhibit
 /// arms the hangover to `release_samples`; thereafter the gate stays asserted
 /// while the hangover counts down. State persists across chunks.
@@ -602,6 +603,10 @@ struct CompiledInhibit {
     metric: CNode,
     threshold: InhibitThreshold,
     gate: Option<InhibitGate>,
+    /// `action = hold(...)`: the gate feeds `held` (value outputs repeat their
+    /// held value) rather than `muted` (outputs zeroed). Mirrors the
+    /// `isinstance(action, HoldAction)` split in `_compute_muted`.
+    holds: bool,
     /// `Some("artifact")` makes this inhibit's muted samples unobservable to
     /// a hold rather than failing ones (mirrors `IRInhibit.kind`).
     kind: Option<String>,
@@ -1008,6 +1013,13 @@ pub struct Evaluator {
     /// `reward.composite` / `reward.component.<name>` into the env.
     reward_components: Vec<CompiledComponent>,
     outputs: Vec<(String, CNode, bool)>,
+    /// `hold` (SPEC §4.6): per output channel, parallel to `outputs`, the
+    /// value it emitted at the most recent sample with no mute/freeze and no
+    /// hold gate up (0 before there is one). Mirrors `_held_values`.
+    hold_values: Vec<f64>,
+    /// Whether any inhibit's action is `hold`; when none is, the hold stage
+    /// is skipped outright (mirrors `_has_hold_action`).
+    has_hold_action: bool,
     /// Canonical tap names per stream entity, parallel to the env's bare names.
     /// `input/<name>`, `derive/<name>`, `threshold/<name>` — the prefixed keys
     /// `last_taps` exposes (the env / streams maps use the bare names).
@@ -1337,6 +1349,8 @@ impl Evaluator {
             .filter_map(|name| seed_latches.iter().position(|l| &&l.control_name == name))
             .collect();
 
+        let hold_values = vec![0.0_f64; p.output.len()];
+        let has_hold_action = p.inhibits.values().any(|ih| ih.action_kind == "hold");
         Evaluator {
             inputs,
             derives,
@@ -1346,6 +1360,8 @@ impl Evaluator {
             reward_event,
             reward_components,
             outputs,
+            hold_values,
+            has_hold_action,
             input_canon,
             derive_canon,
             threshold_canon,
@@ -1817,6 +1833,10 @@ impl Evaluator {
         // chunk regardless of warmup so gate/threshold state stays current
         // (only event *emission* is warmup-suppressed). Empty → all-false.
         let mut muted = vec![false; n];
+        // `hold` gates (`held` tap): value outputs repeat their held value
+        // instead of reading 0. Kept apart from `muted` so `muted` still means
+        // exactly "outputs zeroed"; scoring reads the union, `any_gate`.
+        let mut held = vec![false; n];
         // The same gate restricted to inhibits labelled `kind = "artifact"`
         // (`_compute_artifact_muted`): the samples the engine could not read,
         // as opposed to the samples it read and scored against the trainee.
@@ -1887,8 +1907,11 @@ impl Evaluator {
                 match ih.gate.as_mut() {
                     Some(gate) => {
                         let g = gate.gate(&active);
+                        let into = if ih.holds { &mut held } else { &mut muted };
                         for i in 0..n {
-                            muted[i] |= g[i];
+                            into[i] |= g[i];
+                        }
+                        for i in 0..n {
                             if is_artifact {
                                 artifact_muted[i] |= g[i];
                             }
@@ -1912,6 +1935,11 @@ impl Evaluator {
         // `muted` tap: combined gate last sample; false when there are no
         // inhibits (the all-false vector's last sample).
         taps.insert("muted".to_string(), bool_f(muted.last().copied().unwrap_or(false)));
+        taps.insert("held".to_string(), bool_f(held.last().copied().unwrap_or(false)));
+        // What eligibility and the advisor have always read as "gated": every
+        // inhibit gate, hold included, so adding the action moved no reward
+        // rule (mirrors `any_gate` in `_process_chunk`).
+        let any_gate: Vec<bool> = muted.iter().zip(&held).map(|(&m, &h)| m || h).collect();
 
         // The samples the engine could read, as one vector for the whole
         // chunk. Nothing moved to get it here: this loop and the active-block
@@ -2139,7 +2167,7 @@ impl Evaluator {
             let active = !mutes_output
                 && output_filter.as_ref().is_none_or(|f| f.contains(ch));
             env.insert("__hold_for_eligible".to_string(), Val::B(
-                muted.iter().map(|&blocked| active && !blocked).collect()
+                any_gate.iter().map(|&blocked| active && !blocked).collect()
             ));
             // The second mask (`_hold_for_observable`). It carries ONLY the
             // artifact label: a mid-session rest and an inactive-block
@@ -2184,6 +2212,47 @@ impl Evaluator {
                     Val::B(b) => Val::B(vec![false; b.len()]),
                     Val::F(f) => Val::F(vec![0.0; f.len()]),
                 };
+            }
+        }
+
+        // `hold` (SPEC §4.6), mirroring the loop at the end of
+        // `_process_chunk`'s output stage. Lowest precedence: a sample a
+        // mute/freeze gate zeroes is left to the `muted` gating downstream,
+        // and a sample the silence step above zeroed stays 0. Every other held
+        // sample repeats the channel's held value, which only a sample with
+        // neither gate up updates — a silenced one included, at 0. Event
+        // channels simply do not fire while held. The held value is stored
+        // clamped, as Python stores the clamped output; the downstream clamp
+        // is idempotent on it, so both engines emit the same bits.
+        if self.has_hold_action {
+            for (k, (ch, v)) in outs.iter_mut().enumerate() {
+                let silenced =
+                    mutes_output || output_filter.as_ref().is_some_and(|f| !f.contains(ch));
+                match v {
+                    Val::B(b) => {
+                        for i in 0..n {
+                            if held[i] {
+                                b[i] = false;
+                            }
+                        }
+                    }
+                    Val::F(f) => {
+                        let mut last = self.hold_values[k];
+                        for i in 0..n {
+                            if muted[i] {
+                                continue;
+                            }
+                            if held[i] {
+                                if !silenced {
+                                    f[i] = last;
+                                }
+                            } else {
+                                last = f[i].clamp(0.0, 1.0);
+                            }
+                        }
+                        self.hold_values[k] = last;
+                    }
+                }
             }
         }
 
@@ -2244,7 +2313,7 @@ impl Evaluator {
             output_muted: mutes_output,
             clock_frozen: self.clock_frozen,
             bundle: active_bundle.as_deref(),
-            muted: &muted,
+            muted: &any_gate,
             inhibits: adv_inhibits.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect(),
             checks: adv_checks.iter().map(|v| v.as_slice()).collect(),
             events: &adv_events,
@@ -3348,7 +3417,7 @@ fn build_inhibit(ih: &crate::ir::Inhibit, ctx: &mut BuildCtx) -> CompiledInhibit
     let threshold = build_inhibit_threshold(&ih.threshold, ctx);
     let release_ms = ih.action_release_ms.unwrap_or(200.0);
     let gate = match ih.action_kind.as_str() {
-        "mute" | "freeze" => Some(InhibitGate::new(release_ms, ctx.sample_rate_hz)),
+        "mute" | "freeze" | "hold" => Some(InhibitGate::new(release_ms, ctx.sample_rate_hz)),
         "flag" => None,
         other => panic!("PoC: unsupported inhibit action {other:?}"),
     };
@@ -3357,6 +3426,7 @@ fn build_inhibit(ih: &crate::ir::Inhibit, ctx: &mut BuildCtx) -> CompiledInhibit
         metric,
         threshold,
         gate,
+        holds: ih.action_kind == "hold",
         kind: ih.kind.clone(),
         exempt: ih.exempt.clone(),
     }

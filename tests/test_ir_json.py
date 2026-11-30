@@ -789,3 +789,52 @@ def test_a_trained_flag_cannot_reach_the_wire_at_all():
     from refrain.resolver import ResolveError
     with pytest.raises(ResolveError, match='kind = "trained" is not allowed'):
         resolve(parse(inhibit_protocol(action="flag()", kind="trained")))
+
+
+# ---------------------------------------------------------------------------
+# `hold` emits 0.9, and only `hold` does.
+# ---------------------------------------------------------------------------
+
+
+def test_a_hold_inhibit_emits_0_9():
+    """An engine that does not know `hold` must refuse the document rather
+    than run it: the Rust core of 0.28 and earlier would fail to build an
+    inhibit with an unknown action, and the version is what makes that a clean
+    refusal at load instead."""
+    j = ir_to_json_obj(resolve(parse(inhibit_protocol(action="hold(release: 200 ms)"))),
+                       sample_rate_hz=256)
+    assert j["refrain_ir_version"] == "0.9"
+    assert j["inhibits"]["emg"]["action_kind"] == "hold"
+
+
+@pytest.mark.parametrize("action, version", [
+    ("mute(release: 200 ms)", "0.1"),
+    ("freeze(release: 200 ms)", "0.1"),
+    ("flag()", "0.1"),
+])
+def test_a_protocol_without_hold_keeps_its_version(action, version):
+    j = ir_to_json_obj(resolve(parse(inhibit_protocol(action=action))), sample_rate_hz=256)
+    assert j["refrain_ir_version"] == version
+
+
+def test_0_9_outranks_every_other_reason_for_a_version():
+    """A hold beside an `exempt` (0.8) still emits 0.9: the newest feature in
+    the document sets the version."""
+    src = inhibit_protocol(action="hold(release: 200 ms)", kind="artifact",
+                           exempt='["det"]', detector=True)
+    j = ir_to_json_obj(resolve(parse(src)), sample_rate_hz=256)
+    assert j["refrain_ir_version"] == "0.9"
+
+
+def test_the_0_8_schema_refuses_a_hold_document_and_0_9_accepts_it():
+    """What an engine pinned to the old maximum sees. The schema's version
+    `const` is the published form of `SUPPORTED_IR_VERSIONS`."""
+    jsonschema = pytest.importorskip("jsonschema")
+    schema_dir = Path(__file__).resolve().parents[1] / "src" / "refrain" / "schema"
+    j = ir_to_json_obj(resolve(parse(inhibit_protocol(action="hold(release: 200 ms)"))),
+                       sample_rate_hz=256)
+    v08 = json.loads((schema_dir / "ir-json-v0.8.schema.json").read_text())
+    v09 = json.loads((schema_dir / "ir-json-v0.9.schema.json").read_text())
+    assert not jsonschema.Draft202012Validator(v08).is_valid(j)
+    errors = list(jsonschema.Draft202012Validator(v09).iter_errors(j))
+    assert not errors, [e.message for e in errors]

@@ -373,7 +373,34 @@ inhibit "emg" {
 Actions:
 - `mute(release: <duration>)` — gate reward to zero, with hangover
 - `freeze(release: <duration>)` — gates output exactly as `mute` does (zero, with hangover); the engines do not hold the last value
+- `hold(release: <duration>)` — suspend feedback where it was, with hangover: value outputs repeat their last ungated value and event outputs do not fire (see below). New in IR-JSON 0.9
 - `flag()` — emit only; do not modify output. On its own this is a logging-only inhibit; with `kind = "artifact"` it pauses a hold without gating audio (see below)
+
+#### `hold` — suspend feedback where it was
+
+`mute` and `freeze` answer an artifact with silence. The standard neurofeedback artifact inhibit does something else: it stops the feedback moving, so a blink does not drag a tone down for half a second, and lets it go on from where it was. That is `hold`:
+
+```refrain
+inhibit "blink" {
+  metric    = rectify("eog_envelope")
+  threshold = absolute(blink_limit_uv)
+  action    = hold(release: 200 ms)
+  kind      = "artifact"
+}
+```
+
+- **The gate is `mute`'s.** Asserted while the inhibit is active and for `release` after it clears.
+- **While a hold gate is up**, every value output (`audio_gain`, any channel bound to a number) emits the value it emitted at the **most recent sample at which neither a `mute`/`freeze` gate nor a `hold` gate was up**. If there is no such sample yet, it emits 0. Event outputs do not fire while held: there is no event to repeat.
+- **Zero wins.** A sample a `mute` or `freeze` gate is up on, a sample of an `output_muted` phase, and a channel outside the active block's `outputs` all read 0, hold or no hold.
+- **Consequences of the rule, stated so no one has to derive them.** A mute during a hold silences. A hold that outlasts a mute resumes the value from before both began, never the mute's zero, because samples under a mute never update the held value. An `output_muted` phase is different: no gate is up during it, so its samples do update the held value, to the 0 they emitted — a hold that trips inside a rest and runs past its end holds 0 until it releases, which is what the trainee was last hearing.
+- **The held value is per output channel and carried across chunks**, so it does not depend on how the host chunks input.
+- **`release` is required** and must be a duration with a time unit; `hold` takes no other argument. (`mute` and `freeze` are more lenient for historical reasons; `hold` is new and does not inherit that.)
+- **Block scoping** (`block.inhibits`) applies to `hold` exactly as to `mute`.
+- **Taps.** `muted` keeps its meaning — a `mute` or `freeze` gate is up, every output reads 0 — and is false under a hold alone. The `held` tap (boolean, always present) is true while any hold gate is up. `inhibit/<name>` is unchanged.
+- **Scoring does not change.** Wherever a muted sample counts as a failure today — a hold (`hold_for`/`dwell`/`dwell_rearm`) bound in `output { }`, the autopilot advisor's clean-sample count — a held sample counts the same way. `kind` reads exactly as it does on `mute`: `kind = "artifact"` makes held samples unobservable, so a hold's clock is held through them.
+- **Wire version.** A protocol with any `hold` inhibit emits IR-JSON 0.9; every other protocol keeps the version it had. An engine that does not know `hold` refuses the document at load instead of running it with the action silently dropped or misread.
+
+`freeze` is unchanged by all of this: it still gates exactly as `mute` does.
 
 #### `kind` — what kind of inhibit this is
 
@@ -402,6 +429,7 @@ The distinction is clinical, not bookkeeping. A clench tells you nothing about t
 | | `kind` absent | `kind = "artifact"` | `kind = "trained"` |
 |---|---|---|---|
 | `mute` / `freeze` | gate the output; the sample resets a hold bound in `output { }` | gate the output; the sample is unobservable, so a hold's clock is held | gate the output; the sample resets the clock, and says so |
+| `hold` | hold the output at its last ungated value; the sample resets a hold bound in `output { }` | hold the output; the sample is unobservable, so a hold's clock is held | hold the output; the sample resets the clock, and says so |
 | `flag()` | nothing at all — telemetry | **do not gate the output; the sample is unobservable, so a hold's clock is held** | *resolve-time error* |
 
 The bold cell is the one a protocol reaches for when contamination makes a reading unreliable without making it unsafe to listen to. Alpha intruding on an SMR band is *brain* signal: it means "do not credit this sample", not "cut the tone". Muscle is the other case — an ungated tone tracking raw amplitude turns a jaw clench into a loud reward — so EMG stays a `mute` with `kind = "artifact"`: pause the clock **and** cut the audio.
@@ -1326,11 +1354,11 @@ Each inhibit produces a boolean stream. Inhibits affect the values that reach th
 effective_output = output_expression * AND(NOT inhibit_i for each muting inhibit i)
 ```
 
-Inhibits with `action = freeze` gate output exactly as `mute` does (zeroed, with the same hangover); with `action = flag` they only emit telemetry.
+Inhibits with `action = freeze` gate output exactly as `mute` does (zeroed, with the same hangover); with `action = hold` they hold every value output at the value it last emitted with no mute/freeze/hold gate up and stop event outputs firing (§4.6 has the precedence rules); with `action = flag` they only emit telemetry.
 
 Inhibits do not modify `reward.continuous` or `reward.event` directly — they modify what the output bindings deliver. This means downstream protocol logic (e.g., a derive that consumes `reward.continuous`) sees the unmodified value, which matters for protocols that compute derived feedback signals from reward. The one exception is an inhibit labelled `kind = "artifact"`: it pauses the reward event's hold clock while its gate is shut, which changes *when* `reward.event` fires rather than suppressing a value. See "What a hold forgives, and what it does not" below.
 
-While a `mute` or `freeze` inhibit is active (including its `release` hangover), both engines zero every continuous `output/<channel>` and make every event channel false. The `output/<channel>` taps show those gated values. A `feedback { ... }` layer's `suppress_on_mute` flag is different: it is a declaration for the downstream player, carried in the IR and acted on by neither engine. The engines silence a muted output whatever that flag says. `tests/test_eval_mute_gating.py` pins both facts on both backends.
+While a `mute` or `freeze` inhibit is active (including its `release` hangover), both engines zero every continuous `output/<channel>` and make every event channel false; the `muted` tap reads true. While a `hold` inhibit is active and no `mute`/`freeze` gate is, both engines hold every continuous channel at its held value and make every event channel false; the `held` tap reads true and `muted` false. The `output/<channel>` taps show those gated values. A `feedback { ... }` layer's `suppress_on_mute` flag is different: it is a declaration for the downstream player, carried in the IR and acted on by neither engine. The engines silence a muted output whatever that flag says. `tests/test_eval_mute_gating.py` pins both facts on both backends.
 
 #### What a hold forgives, and what it does not
 
@@ -1404,7 +1432,8 @@ The keyset is derived from the resolved IR's named entities, with a uniform `<ki
 | `derive/<name>` | float | last sample of the derive's output |
 | `threshold/<name>` | float | current adaptive threshold value (last sample) |
 | `inhibit/<name>` | boolean | whether this inhibit is currently active |
-| `muted` | boolean | combined inhibit-gate state |
+| `muted` | boolean | a `mute`/`freeze` gate is up: every output reads 0 |
+| `held` | boolean | a `hold` gate is up: value outputs repeat their held value, events do not fire (§4.6). Always present |
 | `reward/continuous` | float | the `reward.continuous` value *before* output-stage gating |
 | `reward/event` | boolean | whether the dwell event fired *any* sample in this chunk |
 | `reward/event.holds` | boolean | whether the dwell condition is currently held |
