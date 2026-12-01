@@ -121,6 +121,7 @@ _DYNAMIC_ARG_KEYS: dict[str, tuple[str, ...]] = {
     # threshold/inhibit constructors with no dynamic inputs
     "mute": (),
     "freeze": (),
+    "hold": (),
     "flag": (),
     "ratio": (),
 }
@@ -289,7 +290,7 @@ def _massage_static_args(callee: str, static: dict[str, Any]) -> dict[str, Any]:
     if callee == "above" or callee == "below":
         # signal/threshold passed dynamically; nothing to massage.
         pass
-    if callee in ("mute", "freeze") and "release" in out:
+    if callee in ("mute", "freeze", "hold") and "release" in out:
         out["release_ms"] = out.pop("release")
     return out
 
@@ -489,6 +490,14 @@ class Evaluator:
             self._apply_seed_state(seed_state)
         # Inhibit actions are at the output stage.
         self._inhibit_actions: dict[str, Any] = self._build_inhibit_actions()
+        # `hold` (SPEC §4.6): per value channel, the value it emitted at the
+        # most recent sample with no mute/freeze and no hold gate up. Absent
+        # means no such sample yet, which holds 0. Carried across chunks, so
+        # what a hold repeats does not depend on how the host chunks input.
+        self._held_values: dict[str, float] = {}
+        self._has_hold_action = any(
+            isinstance(a, impls.HoldAction) for a in self._inhibit_actions.values()
+        )
         # Track output-binding canonical names for event emission order.
         self._output_channels = list(ir.output.keys())
 
@@ -917,7 +926,7 @@ class Evaluator:
         # (SPEC §5.4 / §7.7). `bandpass(center: orf, ...)` picks up
         # `orf`'s default here; live retuning is wired via `set_control`.
         static = _substitute_controls(static, self._controls)
-        if call.callee in ("mute", "freeze", "flag"):
+        if call.callee in ("mute", "freeze", "hold", "flag"):
             return
         if call.callee == "ratio":
             return  # bandwidth constructor; consumed by bandpass
@@ -1564,9 +1573,14 @@ class Evaluator:
             active_block = self.ir.blocks.get(ph.block)
         active_bundle = active_block.reward if active_block is not None else None
 
-        # Combined inhibit gate — also exposed as the `muted` tap. Inhibits not
-        # in the active block's `.inhibits` set do not contribute to the gate.
-        muted = self._compute_muted(inhibit_active, actual_chunk_size, active_block)
+        # Combined inhibit gates. Inhibits not in the active block's
+        # `.inhibits` set do not contribute. `muted` (mute and freeze; also the
+        # `muted` tap) zeroes the output; `held` (hold; the `held` tap) repeats
+        # it. Scoring does not tell the two apart: eligibility and the advisor
+        # read `any_gate`, their union, exactly as they read `muted` before
+        # `hold` existed, so adding the action changed no reward rule.
+        muted, held = self._compute_muted(inhibit_active, actual_chunk_size, active_block)
+        any_gate = muted | held
         # The same gate restricted to inhibits labelled `kind = "artifact"`:
         # the samples the engine could not read, as opposed to the samples it
         # read and scored against the trainee. Must follow `_compute_muted`,
@@ -1709,7 +1723,7 @@ class Evaluator:
                 output_muted=bool(suppress_output),
                 clock_frozen=bool(self._clock_frozen),
                 bundle=active_bundle,
-                muted=muted,
+                muted=any_gate,
                 inhibits={k.split("/", 1)[1]: v for k, v in inhibit_active.items()
                           if guard_set is None or k.split("/", 1)[1] in guard_set},
                 checks=list(reward_sub_chunks),
@@ -1748,7 +1762,7 @@ class Evaluator:
             # phases, and inactive blocks, not merely have their output hidden.
             # Otherwise a hidden streak can emerge as an immediate reward.
             self._hold_for_eligible = (
-                ~muted & (not suppress_output) & (channel in active_channels)
+                ~any_gate & (not suppress_output) & (channel in active_channels)
             )
             # The second mask. It carries ONLY the artifact label: a
             # mid-session rest and an inactive-block channel are reasons the
@@ -1786,8 +1800,9 @@ class Evaluator:
                         np.zeros_like(values, dtype=np.float64), False
                     )
             elif is_event:
-                # Event channels: gate by inhibits, keep as boolean.
-                gated_bool = values.astype(bool) & ~muted
+                # Event channels: gate by inhibits, keep as boolean. A held
+                # channel does not fire either: there is nothing to repeat.
+                gated_bool = values.astype(bool) & ~any_gate
                 per_channel_output[channel] = (gated_bool, True)
             else:
                 clamped = np.clip(values, 0.0, 1.0)
@@ -1817,6 +1832,31 @@ class Evaluator:
                 else:
                     per_channel_output[channel] = (np.zeros_like(out_arr), False)
 
+        # `hold` (SPEC §4.6), last of the output stages because it is the one
+        # with the lowest precedence: a sample a mute or freeze gate, an
+        # output-muted phase or an inactive block has already zeroed stays 0.
+        # Every other held sample repeats the channel's held value, which is
+        # updated only at samples with neither gate up — so a hold that outlasts
+        # a mute resumes the value from before both, never the mute's zero.
+        # A sample an output-muted phase or an inactive block zeroed DOES
+        # update it (no gate was up; 0 is what was emitted). Rust applies the
+        # same loop to `outs` in `eval_chunk`, after its silence step.
+        if self._has_hold_action:
+            for channel, (out_arr, is_event) in per_channel_output.items():
+                if is_event:
+                    continue
+                silenced = suppress_output or channel not in active_channels
+                last = self._held_values.get(channel, 0.0)
+                for i in range(actual_chunk_size):
+                    if muted[i]:
+                        continue
+                    if held[i]:
+                        if not silenced:
+                            out_arr[i] = last
+                    else:
+                        last = float(out_arr[i])
+                self._held_values[channel] = last
+
         # Capture taps for introspection (SPEC §7.8 / EMBEDDING.md).
         # This populates `self._last_taps` and runs in BOTH warmup and
         # run states — the host wants warmup visibility.
@@ -1824,6 +1864,7 @@ class Evaluator:
             stream_values=stream_values,
             inhibit_active=inhibit_active,
             muted=muted,
+            held=held,
             reward_continuous=reward_continuous,
             reward_event=reward_event,
             reward_sub_chunks=reward_sub_chunks,
@@ -1888,6 +1929,7 @@ class Evaluator:
         stream_values: dict[str, np.ndarray],
         inhibit_active: dict[str, np.ndarray],
         muted: np.ndarray,
+        held: np.ndarray,
         reward_continuous: np.ndarray | None,
         reward_event: impls.DwellResult | None,
         reward_sub_chunks: list[np.ndarray],
@@ -1928,11 +1970,10 @@ class Evaluator:
             if chunk is not None and chunk.size:
                 taps[ih.canonical_name] = bool(chunk[-1])
 
-        # Combined gate.
-        if muted.size:
-            taps["muted"] = bool(muted[-1])
-        else:
-            taps["muted"] = False
+        # Combined gates: `muted` the output is zeroed (mute/freeze), `held`
+        # it is held (hold). Both always present, false with no inhibits.
+        taps["muted"] = bool(muted[-1]) if muted.size else False
+        taps["held"] = bool(held[-1]) if held.size else False
 
         # Reward.
         if reward_continuous is not None and reward_continuous.size:
@@ -1996,7 +2037,10 @@ class Evaluator:
           - "derive/<name>"          last sample of the derive's output
           - "threshold/<name>"       current threshold value (last sample)
           - "inhibit/<name>"         boolean: inhibit active this sample
-          - "muted"                  boolean: combined inhibit gate
+          - "muted"                  boolean: a mute/freeze gate is up, so
+                                     every output is zeroed
+          - "held"                   boolean: a hold gate is up, so value
+                                     outputs repeat their last ungated value
           - "reward/continuous"      pre-gating sigmoid value
           - "reward/event"           boolean: did dwell event fire any
                                      sample in this chunk (np.any)
@@ -2508,22 +2552,24 @@ class Evaluator:
 
     def _compute_muted(
         self, inhibit_active: dict[str, np.ndarray], chunk_size: int, active_block=None
-    ) -> np.ndarray:
-        """Combine all inhibits' output gates into a single boolean
-        `output is muted this sample` stream.
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Combine all inhibits' output gates into two boolean streams:
+        `muted` (a mute or freeze gate is up: the output is zeroed) and
+        `held` (a hold gate is up: value outputs repeat their held value).
 
         When `active_block` declares a non-empty `.inhibits` set, only those
         inhibits contribute to the gate; inhibits outside the set still compute
         (so their state stays warm) but do not mute output. An empty set (or no
         active block) gates on all inhibits (back-compat)."""
         if not inhibit_active:
-            return np.zeros(chunk_size, dtype=bool)
+            return np.zeros(chunk_size, dtype=bool), np.zeros(chunk_size, dtype=bool)
         allowed = (
             set(active_block.inhibits)
             if (active_block is not None and active_block.inhibits)
             else None
         )
         muted = np.zeros(chunk_size, dtype=bool)
+        held = np.zeros(chunk_size, dtype=bool)
         # Each gating inhibit's gate output for THIS chunk, for
         # `_compute_artifact_muted` to recombine. See its docstring: the gate
         # is a state machine and must be stepped exactly once per chunk.
@@ -2536,9 +2582,16 @@ class Evaluator:
             if action is None or isinstance(action, impls.FlagAction):
                 continue
             gated = action.gate(active)
+            # Recorded for every gating action, hold included, so an artifact
+            # label on a hold makes its samples unobservable exactly as on a
+            # mute: `_compute_artifact_muted` reads this cache and asks only
+            # for the label.
             self._inhibit_gates[canonical] = gated
-            muted |= gated
-        return muted
+            if isinstance(action, impls.HoldAction):
+                held |= gated
+            else:
+                muted |= gated
+        return muted, held
 
     def _compute_artifact_muted(
         self,
@@ -2559,9 +2612,11 @@ class Evaluator:
 
         The same combination rule as `_compute_muted`: the same block-scoping
         `allowed` filter, the same exclusion of `flag` inhibits, the same OR
-        over each action's gate. So an artifact-muted sample is always a muted
-        sample too, which is what lets a hold treat the artifact mask as
-        "could not observe" on top of a condition that already reads false.
+        over each action's gate — `hold` included, whose gate `_compute_muted`
+        records beside the others. So an artifact-muted sample is always a
+        gated one too (in `muted`, or in `held` for a hold), which is what lets
+        a hold treat the artifact mask as "could not observe" on top of a
+        condition that already reads false.
 
         Reads the gate outputs `_compute_muted` recorded for this chunk rather
         than calling `gate()` a second time: `MuteAction.gate` advances the
@@ -2832,11 +2887,11 @@ def _rust_bool_tap_keys(ir: IRProtocol) -> frozenset[str]:
     `bool` when bridging from the Rust evaluator (which stores all taps as
     `f64`, 0.0/1.0 for booleans).
 
-    Boolean tap keys are: `inhibit/<name>`, `muted`, `reward/event`,
+    Boolean tap keys are: `inhibit/<name>`, `muted`, `held`, `reward/event`,
     `reward/event.holds`, `reward/condition[i]` (for all i), and
     `output/<channel>` for event-type output channels.
     """
-    keys: set[str] = {"muted"}
+    keys: set[str] = {"muted", "held"}
 
     # inhibit/<name>
     for ih in ir.inhibits:

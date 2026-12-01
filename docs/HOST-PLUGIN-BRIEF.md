@@ -101,7 +101,7 @@ without them.
    Time-series (magnitude, rectify, smooth, differentiate),
    Statistics (auto_range, percentile), Mappings (sigmoid, linear),
    Conditions (above/below/inside/all_of/any_of), Events (dwell),
-   Inhibit actions (mute/freeze/flag). You don't need to memorize
+   Inhibit actions (mute/freeze/hold/flag). You don't need to memorize
    parameters; you need to know what's in the standard library when
    a clinical question lands. Coherence training (e.g. "deep state /
    flow" via inter-hemispheric alpha synchrony) is supported as of

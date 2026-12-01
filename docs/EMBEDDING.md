@@ -476,7 +476,8 @@ entities that exist in the resolved protocol are present:
 | `derive/<name>` | float | last sample of the derive's output |
 | `threshold/<name>` | float | current threshold value (last sample) |
 | `inhibit/<name>` | boolean | this inhibit currently active |
-| `muted` | boolean | combined inhibit-gate state |
+| `muted` | boolean | a `mute` or `freeze` gate is up, so every output reads 0 |
+| `held` | boolean | a `hold` gate is up, so value outputs repeat their last ungated value and event outputs do not fire (SPEC §4.6). Always present, like `muted`; `false` when the protocol has no `hold` inhibit. Not the same thing as `current_phase()["held"]`, which says the host has held the session in its current phase (`Evaluator.hold()`), unrelated to inhibits |
 | `reward/continuous` | float | pre-gating reward sigmoid value |
 | `reward/event` | boolean | dwell fired any sample this chunk |
 | `reward/event.holds` | boolean | dwell condition currently held |

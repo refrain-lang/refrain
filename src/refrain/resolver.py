@@ -1179,6 +1179,48 @@ class _Resolver:
             loc=decl.loc,
         )
 
+    def _hold_release_ms(self, name: str, action_ir: IRCall) -> float:
+        """`hold(release: <duration>)`'s release, in ms, or a ResolveError.
+
+        Stricter than `mute`/`freeze`, on purpose. Those read their release
+        through `_extract_duration_ms`, which accepts a missing, positional,
+        unitless or misspelt argument in silence (the evaluator then falls back
+        to 200 ms) and reads a value written in seconds as milliseconds.
+        Tightening them would change what existing documents mean; `hold` is
+        new, so it can be strict from the start and say exactly what it wants."""
+        other = next((a for a in action_ir.args if a.name != "release"), None)
+        if other is not None:
+            what = f"`{other.name}:`" if other.name else "a positional argument"
+            raise ResolveError(
+                f"inhibit \"{name}\": hold needs `release: <duration>` and takes "
+                f"nothing else, not {what}",
+                loc=action_ir.loc,
+            )
+        release = next((a.value for a in action_ir.args if a.name == "release"), None)
+        if release is None:
+            raise ResolveError(
+                f"inhibit \"{name}\": hold needs `release: <duration>`, "
+                f"e.g. `hold(release: 200 ms)`",
+                loc=action_ir.loc,
+            )
+        if not isinstance(release, IRNumberLit) or release.unit not in _TIME_UNITS:
+            raise ResolveError(
+                f"inhibit \"{name}\": hold release must be a fixed duration with "
+                f"a time unit, e.g. `release: 200 ms`",
+                loc=action_ir.loc,
+            )
+        # Zero is refused, not just negatives. The two engines read a release
+        # of 0 differently — the Python evaluator treats it as unset and falls
+        # back to 200 ms, the Rust core keeps 0 — and a hold with no hangover
+        # chatters across its threshold, which is the failure a release is for.
+        if release.value <= 0:
+            raise ResolveError(
+                f"inhibit \"{name}\": hold release must be longer than zero "
+                f"(got {release.value:g} {release.unit}), e.g. `release: 200 ms`",
+                loc=action_ir.loc,
+            )
+        return _to_milliseconds(release)
+
     def _resolve_inhibit(self, decl: A.NamedDecl) -> IRInhibit:
         fields = self._assignments_dict(decl.body)
         metric_expr = fields.get("metric")
@@ -1203,12 +1245,14 @@ class _Resolver:
         threshold_ir = self._resolve_call(threshold_expr, _stream_input_hint=metric_ir.stream_type)
         if not isinstance(action_expr, A.Call):
             raise ResolveError(
-                f"inhibit \"{decl.name}\".action must be a call (mute/freeze/flag)",
+                f"inhibit \"{decl.name}\".action must be a call (mute/freeze/hold/flag)",
                 loc=action_expr.loc,
             )
         action_ir = self._resolve_call(action_expr)
         action_kind = action_ir.callee
         release_ms = _extract_duration_ms(action_ir, "release")
+        if action_kind == "hold":
+            release_ms = self._hold_release_ms(decl.name, action_ir)
         final = self._bool_field(fields, "final", default=False)
         # `kind` (§4.6). `_resolve_inhibit` has no unknown-field check, so an
         # unvalidated read would drop a typo silently and leave the author

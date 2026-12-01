@@ -97,8 +97,12 @@ pub struct FeedbackEntry {
 /// inhibits that gate output and so leaves a hold running through samples the
 /// author declared unreadable. The version is the only thing that can carry
 /// that difference, which is why 0.7's schema is a copy of 0.6's.
+///
+/// 0.9 is the first version carrying a new `action_kind`, `"hold"`. A core
+/// that predates it would panic building that inhibit; the version turns that
+/// into this function's refusal, before anything is built.
 pub const SUPPORTED_IR_VERSIONS: &[&str] =
-    &["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8"];
+    &["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9"];
 
 /// Refuse a document tagged with an unsupported schema version. Untagged
 /// documents predate versioning and are treated as "0.1".
