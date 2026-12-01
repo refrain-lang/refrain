@@ -94,7 +94,7 @@ def test_smr_bb_last_taps_key_set(smr_bb_ir, backend):
         "input/raw",
         "derive/smr_envelope", "derive/theta_envelope", "derive/high_beta_envelope",
         "threshold/smr_t", "threshold/theta_t", "threshold/hbeta_t",
-        "muted",
+        "muted", "held",
         "reward/continuous",
         "reward/event", "reward/event.holds",
         "reward/condition[0]", "reward/condition[1]", "reward/condition[2]",
@@ -117,7 +117,7 @@ def test_smr_bb_tap_value_types(smr_bb_ir, backend):
         "reward/continuous", "output/audio_gain",
     }
     bool_keys = {
-        "muted",
+        "muted", "held",
         "reward/event", "reward/event.holds",
         "reward/condition[0]", "reward/condition[1]", "reward/condition[2]",
         "output/audio_chime",

@@ -987,11 +987,12 @@ output {
 
 ## Inhibit actions
 
-### `mute`, `freeze`, `flag`
+### `mute`, `freeze`, `hold`, `flag`
 
 ```
 mute(release: duration)
 freeze(release: duration)
+hold(release: duration)
 flag()
 ```
 
@@ -999,6 +1000,7 @@ Specifies how an inhibit modifies the values delivered to output bindings when a
 
 - **`mute(release: ...)`** — gate output to zero; hold for `release` after metric clears.
 - **`freeze(release: ...)`** — gates output to zero exactly as `mute` does, with the same hangover; release after `release`. Neither engine holds the last value — the name is historical. See `docs/SPEC.md` §4.6.
+- **`hold(release: ...)`** — suspend feedback where it was: while the inhibit is active, and for `release` after, every value output repeats the value it emitted at the most recent sample with no `mute`/`freeze` and no `hold` gate up (0 if there is none yet), and event outputs do not fire. A `mute`/`freeze` gate, an output-muted phase and an inactive block all win and read 0. `release` is required and must be a duration with a unit; nothing else is accepted. Reported through the `held` tap, not `muted`. A protocol using it emits IR-JSON 0.9. See `docs/SPEC.md` §4.6.
 - **`flag()`** — emit telemetry only; do not modify output. Used for logging.
 
 Inhibits modify what reaches the person via output bindings. They do *not* modify `reward.continuous` or `reward.event` directly. Downstream protocol logic that consumes reward sees the unmodified value.

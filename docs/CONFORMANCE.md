@@ -18,7 +18,7 @@ tolerance.
 
 **Supported wire versions.** A conforming runtime refuses at load any document
 whose `refrain_ir_version` is not one it supports, rather than running it with
-the unknown semantics silently dropped. As of 0.25.0 the supported set is:
+the unknown semantics silently dropped. The supported set is:
 
 | `refrain_ir_version` | What first requires it |
 |---|---|
@@ -28,9 +28,14 @@ the unknown semantics silently dropped. As of 0.25.0 the supported set is:
 | `"0.4"` | Autopilot, named reward checks |
 | `"0.5"` | Typed feedback, a dwell/rearm-bound output, baked complex FIR taps |
 | `"0.6"` (new in 0.25.0) | A hold `tolerance` that bakes to one or more samples, an inhibit `kind = "artifact"`, a seed `scale` other than `1.0`, or a non-empty block `reseed` |
+| `"0.7"` | An inhibit labelled `kind = "artifact"` whose action is `flag()` |
+| `"0.8"` | An inhibit with a non-empty `exempt` list |
+| `"0.9"` | An inhibit whose action is `hold(release: ...)` |
 
 Each version's schema is a superset of the previous one's fields, so a runtime
-that supports `"0.6"` reads every earlier document. The normative list is
+that supports `"0.9"` reads every earlier document. A runtime that supports
+`"0.9"` must implement the `hold` action (`docs/SPEC.md` §4.6), including the
+always-present `held` tap beside `muted`. The normative list is
 `SUPPORTED_IR_VERSIONS` in `refrain-core/src/ir.rs`; the per-version field
 documentation and the exact version-bump predicate are in `docs/IR-JSON.md`
 §1 and §3.x. Note that the predicate is behavioural, not syntactic: a
@@ -145,6 +150,7 @@ array of length `n_samples / chunk_size`, one map per chunk:
     "derive/smr_envelope": 1.086e-05,
     "threshold/smr_t": 2.73e-06,
     "muted": 0.0,
+    "held": 0.0,
     "reward/continuous": 0.9999,
     "reward/event": 0.0,
     "reward/event.holds": 0.0,

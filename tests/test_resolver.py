@@ -1726,3 +1726,39 @@ def test_tolerance_under_a_control_bound_duration_is_not_compared():
     is skipped rather than guessed."""
     ir = resolve(parse(_dwell_protocol(duration="hold_ms", tolerance="100 ms")))
     assert isinstance(ir.reward.event, IRCall)
+
+
+# ---------------------------------------------------------------------------
+# `action = hold(release: ...)` (§4.6). Stricter than `mute`/`freeze`, which
+# accept a missing, unitless or misspelt release in silence and fall back to
+# 200 ms: a hold is new, so there is no existing document for the strict check
+# to break.
+# ---------------------------------------------------------------------------
+
+
+def test_a_hold_action_resolves_with_its_release():
+    ir = resolve(parse(inhibit_protocol(action="hold(release: 300 ms)")))
+    assert ir.inhibits["emg"].action_kind == "hold"
+    assert ir.inhibits["emg"].action_release_ms == 300.0
+
+
+def test_kind_artifact_resolves_on_a_hold_inhibit():
+    ir = resolve(parse(inhibit_protocol(action="hold(release: 200 ms)", kind="artifact")))
+    assert ir.inhibits["emg"].kind == "artifact"
+
+
+@pytest.mark.parametrize("action, says", [
+    ("hold()", "needs `release:"),
+    ("hold(200 ms)", "needs `release:"),
+    ("hold(release: 3)", "duration"),
+    ("hold(release: 200 ms, attack: 50 ms)", "attack"),
+    ("hold(release: -5 ms)", "longer than zero"),
+    # 0 is refused rather than passed on: the Python evaluator reads a release
+    # of 0 as "unset" and falls back to 200 ms, the Rust core keeps it as 0.
+    ("hold(release: 0 ms)", "longer than zero"),
+])
+def test_a_hold_without_a_valid_release_is_refused(action, says):
+    with pytest.raises(ResolveError) as exc:
+        resolve(parse(inhibit_protocol(action=action)))
+    msg = str(exc.value)
+    assert "hold" in msg and says in msg, msg

@@ -7,6 +7,51 @@ bumps are additive; major bumps may break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- **`action = hold(release: <duration>)`: an inhibit that suspends feedback
+  where it was.** `mute` and `freeze` answer an artifact with silence, so a
+  blink that drives a 4-7 Hz envelope from ~4 uV to ~16 uV either dips a
+  theta-down tone to ~0.08 for half a second or, muted, cuts it. A `hold`
+  gate (the same gate as `mute`: active, plus `release` after) keeps every
+  value output at the value it emitted at the most recent sample with
+  neither a `mute`/`freeze` nor a `hold` gate up — 0 if there is none yet —
+  and stops event outputs firing. A `mute`/`freeze` gate, an `output_muted`
+  phase and an inactive block all win and read 0, so a mute during a hold
+  silences, and a hold that outlasts a mute resumes the value from before
+  both rather than the mute's zero. `release` is required and must be a
+  duration with a unit; nothing else is accepted (stricter than `mute`, which
+  silently falls back to 200 ms on a missing or unitless release). Block
+  scoping, `kind` and `exempt` apply exactly as on `mute`, and scoring does
+  not change: a held sample fails a hold bound in `output { }` and counts as
+  gated to the autopilot advisor exactly as a muted one does, and with
+  `kind = "artifact"` it is unobservable. Both engines agree sample for
+  sample. See SPEC §4.6.
+
+  **`freeze` is unchanged.** It still gates the output to zero exactly as
+  `mute` does, as specified since 0.25.0. `hold` is a separate action, so no
+  existing protocol changes meaning.
+
+- **A `held` tap**, always present beside `muted` (`false` with no `hold`
+  inhibit). `muted` keeps its exact meaning and values: a `mute` or `freeze`
+  gate is up and every output reads 0. A hold alone does not set it, so a host
+  that shows an artifact indicator off `muted` needs to read `held` too. The
+  committed tap golden vectors (`refrain-core/tests/fixtures/*.taps.json`)
+  were regenerated for the new key; the diff adds `"held": 0.0` to every
+  snapshot and changes nothing else.
+
+- **IR-JSON 0.9**, emitted only by a protocol with a `hold` inhibit
+  (`action_kind = "hold"`); every other protocol emits the version and bytes
+  it did before. The schema is a copy of 0.8's but for the version string. A
+  0.28 Rust core refuses a 0.9 document at load with its unknown-version
+  error; handed the same document re-tagged 0.8 it fails to construct the
+  evaluator (`unsupported inhibit action "hold"`), which is why the version
+  moves.
+
+- **The protocol editor reports a `hold` inhibit as out of subset.** Its
+  inhibit block renders only `mute(release: ...)`, and re-rendering a hold as
+  a mute would turn a held tone into silence.
+
 ### Fixed
 
 - **A setting or binding the protocol never reads is refused.** Until now a
@@ -65,6 +110,56 @@ bumps are additive; major bumps may break compatibility.
   canonical encoding, so key order and `55` vs `55.0` do not move it. It does
   not depend on the numerical library that bakes coefficients, which
   `content_hash` does, so it is the stable key for "this exact compile".
+
+### Fixed
+
+- **A bare number no longer takes the first letters of the next field name as
+  its unit.** `;` between assignments is optional and whitespace is ignored,
+  and the `UNIT` terminal matched a unit spelling wherever one could start,
+  including at the front of an identifier. So the ordinary one-field-per-line
+  layout
+
+  ```refrain
+  seed = percentile {
+    from       = "emg_envelope"
+    window     = 90 s
+    target_pct = 50
+    scale      = 3.0
+  }
+  ```
+
+  parsed as `target_pct = 50 s` and a field named `cale`. The seed rule
+  resolved with `scale = 1.0`, the limit was written at the warm-up median
+  instead of three times it, and the inhibit it fed muted the session from
+  start to finish, with no error or warning at any stage. The same happened
+  to any field starting `s`, `C`, `min`, `ms`, `Hz` or `uV` that followed a
+  unit-less number: `seed` became `eed`, `steepness` became `teepness`,
+  `min_step` became `_step`, `Cz_gain` became `z_gain`.
+
+  A unit is now a whole word. `50` followed by `scale` is the number and the
+  field, on one line or two; `50 s` is still fifty seconds; and `5 seconds`,
+  which used to be `5 s` and a stray `econds`, is a parse error where it is
+  written. No `.refrain` file in this repository, in `refrain-protocols` or in
+  the recorder parses differently — the hazard had been dodged by field order
+  and semicolons, which is the part that could not last.
+
+  Two resolver checks close the path that made it silent, whatever a future
+  grammar does:
+
+  - **A seed block refuses a field it does not define.** `cale`, or a
+    misspelled `scale`, is a `ResolveError` naming the field and listing
+    `from`, `scale`, `target_pct` and `window`. An autopilot block already
+    did this, which is why the same mis-parse there failed loudly.
+  - **`seed.target_pct` refuses a literal in a unit other than `%`.** The
+    evaluator reads the literal's value and never its unit, so `50 s` ran as
+    the 50th percentile.
+
+  A protocol that relied on either leniency stops compiling. The first is a
+  typo that was changing nothing; the second is a number that was already
+  being read as a percentile.
+
+  Recorded as open in
+  `docs/superpowers/records/2026-10-30-rec-23-followups/grammar-ambiguity.md`.
 
 ## [0.27.0] — 2026-11-28
 
