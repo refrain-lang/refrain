@@ -88,7 +88,7 @@ if [[ "$TAG_STEP" == true ]]; then
         got="$(git show "origin/${BASE}:$f" | sed -n 's/^version = "\([^"]*\)"/\1/p' | head -1)"
         [[ "$got" == "$VERSION" ]] || die "origin/${BASE} ${f} is at '${got}', not '${VERSION}'. Merge the release PR first (./scripts/release.sh ${VERSION})."
     done
-    git show "origin/${BASE}:${CHANGELOG}" | grep -q "^## \[${VERSION}\]" \
+    git show "origin/${BASE}:${CHANGELOG}" | grep "^## \[${VERSION}\]" >/dev/null \
         || die "origin/${BASE} ${CHANGELOG} has no '## [${VERSION}]' heading. Merge the release PR first."
     info "origin/${BASE} carries ${VERSION}"
 
