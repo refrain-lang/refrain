@@ -52,6 +52,18 @@ bumps are additive; major bumps may break compatibility.
   inhibit block renders only `mute(release: ...)`, and re-rendering a hold as
   a mute would turn a held tone into silence.
 
+### Fixed
+
+- **A setting or binding the protocol never reads is refused.** Until now a
+  `settings` entry for a control nothing reads, or a binding for a placement
+  or mode nothing uses (e.g. a `set` placement no montage references),
+  compiled to exactly the default file: accepted, but with no effect. Such a
+  setting is now refused as a `stage: "settings"` error with `reason:
+  "unused"`; such a binding is refused as a `resolve` error naming it. A
+  control counts as read when something outside `controls` names it, or a
+  read control does (a seed's `target_pct`). Settings and bindings the
+  protocol does read compile exactly as before.
+
 ## [0.28.0] — 2026-11-29
 
 ### Added

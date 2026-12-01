@@ -153,8 +153,9 @@ evaluator = Evaluator.live(ir, sample_rate_hz=250, channel_names=layout)
 **3. Validation is fail-fast, at deploy — never mid-session.** Every bound site
 is checked against the control's `allowed` set intersected with the amp's actual
 channels (and, for `set`, against `min`/`max`). A site the device can't provide,
-a value outside `allowed`, or any override of a `final` (locked) control raises
-`ResolveError` from `resolve(...)` — before `Evaluator.live(...)`, so a bad
+a value outside `allowed`, any override of a `final` (locked) control, or a
+binding for a control nothing in the protocol reads (a `set` placement no
+montage uses, a mode nothing branches on) raises `ResolveError` from `resolve(...)` — before `Evaluator.live(...)`, so a bad
 placement can't reach a running session:
 
 ```python
@@ -211,6 +212,7 @@ except CompileSettingError as e:
 | `wrong_type` | Not a number (strings, booleans, lists are refused). |
 | `final` | The control is `final = true`. |
 | `mode_or_placement` | A mode or placement control: use `bindings`. |
+| `unused` | Nothing in the protocol reads the control, so the value would change nothing that runs. A control read only by another unread control counts as unread. |
 
 The compile service and `refrain compile-json --settings FILE.json` take the
 same object; see [refrain-compiler.md](refrain-compiler.md).

@@ -55,8 +55,8 @@ value for a seeded control removes that control's `seed`. Omitted / `null` / `{}
   "allowed": [50.0, 90.0], "message": "setting 'smr_reward_pct' = 95 is outside its range 50 to 90", ... }
 ```
 
-`reason` is one of `unknown`, `out_of_range` (with `allowed`), `wrong_type`, `final`
-or `mode_or_placement`; every refused setting is listed, not just the first.
+`reason` is one of `unknown`, `out_of_range` (with `allowed`), `wrong_type`, `final`,
+`mode_or_placement` or `unused` (nothing in the protocol reads the control); every refused setting is listed, not just the first.
 
 **`meta.inputs_fingerprint`.** `sha256:` over a canonical encoding of everything the
 compile reads: the source (and request-supplied `parents`), the refrain version, the

@@ -158,8 +158,10 @@ class SettingIssue:
 
     `reason` is one of `unknown` (no such control), `out_of_range` (outside
     the declared range; `allowed` carries `(low, high)` in the control's
-    unit), `wrong_type` (not a number), `final` (the control is `final`) or
-    `mode_or_placement` (those are set through `bindings`).
+    unit), `wrong_type` (not a number), `final` (the control is `final`),
+    `mode_or_placement` (those are set through `bindings`) or `unused`
+    (nothing in the protocol reads the control, so the value would change
+    nothing that runs).
     """
 
     setting: str
@@ -180,6 +182,54 @@ class CompileSettingError(ResolveError):
 # per kind, so a setting never carries a unit of its own: durations are
 # seconds, frequencies Hz, voltages uV.
 _SETTING_KINDS = ("frequency", "duration", "voltage", "temperature", "percent", "number")
+
+
+def _controls_read(file_ast: A.File) -> set[str]:
+    """Names of the declared controls that something in the protocol reads.
+
+    A control is read when a bare name refers to it from outside the
+    `controls` section (a montage, a pipeline, a threshold, a phase), or from
+    inside another control that is itself read (a seed's `target_pct`). A
+    control only an unread control refers to has no effect on what runs.
+
+    Call this on the composed AST *before* fan-out: the set fan-out replaces
+    a set placement's name in the montage with per-site literals.
+    """
+    proto = file_ast.protocol
+    if proto is None:
+        return set()
+    declared: dict[str, A.Node] = {}
+    outside: list[A.Node] = []
+    for stmt in proto.body:
+        if isinstance(stmt, A.SectionBlock) and stmt.keyword == "controls":
+            for a in stmt.body:
+                if isinstance(a, A.Assignment):
+                    declared[a.target] = a.value
+                else:
+                    outside.append(a)
+        else:
+            outside.append(stmt)
+
+    def names(node, out: set[str]) -> set[str]:
+        if isinstance(node, A.NameRef):
+            out.add(node.name)
+        elif isinstance(node, tuple):
+            for x in node:
+                names(x, out)
+        elif isinstance(node, A.Node):
+            for f in dataclasses.fields(node):
+                if f.name != "loc":
+                    names(getattr(node, f.name), out)
+        return out
+
+    read = names(tuple(outside), set()) & declared.keys()
+    pending = list(read)
+    while pending:
+        for ref in names(declared[pending.pop()], set()) & declared.keys():
+            if ref not in read:
+                read.add(ref)
+                pending.append(ref)
+    return read
 
 
 def _setting_unit_value(n: IRNumberLit) -> float:
@@ -288,11 +338,15 @@ class _Resolver:
         amp: AmpProfile | None,
         bindings: dict | None = None,
         settings: dict | None = None,
+        read_controls: set[str] | None = None,
     ):
         self.file = file_ast
         self.amp = amp
         self.bindings: dict = bindings or {}
         self.settings: dict = settings or {}
+        # Controls something in the protocol reads, computed before fan-out.
+        # `None` skips the check that a setting or binding is actually read.
+        self.read_controls = read_controls
 
         # Section-block AST snapshots (one each, last-wins per spec
         # composition default; composition isn't here yet so just first-wins).
@@ -1881,6 +1935,12 @@ class _Resolver:
                     f"{allowed[0]:g} to {allowed[1]:g}",
                     allowed=allowed,
                 )
+        if self.read_controls is not None and name not in self.read_controls:
+            return SettingIssue(
+                name, "unused",
+                f"setting {name!r}: the control is never read by the protocol, "
+                "so the value would change nothing that runs",
+            )
         self.controls[name] = replace(ctrl, default=self._setting_literal(ctrl, number))
         self._pending_seeds.pop(name, None)
         return None
@@ -1924,6 +1984,12 @@ class _Resolver:
                     f"binding {name!r}: {ctrl.type_kind} controls are session "
                     "controls; only mode and placement controls can be bound "
                     "at resolve time",
+                    loc=ctrl.loc,
+                )
+            if self.read_controls is not None and name not in self.read_controls:
+                raise ResolveError(
+                    f"binding {name!r}: the {ctrl.type_kind} control is never read "
+                    "by the protocol, so the binding would change nothing that runs",
                     loc=ctrl.loc,
                 )
 
@@ -4684,7 +4750,8 @@ def resolve(
     montage drives Mode 2a per-site replication). Omitted names fall back to
     the control's declared ``default``. Each bound site is validated against
     the control's ``allowed`` set and the amp's channels, and a ``final``
-    control rejects any override. See ``docs/EMBEDDING.md`` for the host
+    control rejects any override. A binding for a control that nothing in
+    the protocol reads raises ``ResolveError``: it would change nothing. See ``docs/EMBEDDING.md`` for the host
     deploy-binding recipe.
 
     Pass ``settings`` to set any other declared control's value at compile
@@ -4693,7 +4760,8 @@ def resolve(
     becomes that control's ``default`` — slots fixed when compiled bake from
     it, live slots start at it — and a value for a seeded control removes
     its seed rule. Refused settings raise ``CompileSettingError`` (a
-    ``ResolveError``) listing every one.
+    ``ResolveError``) listing every one; a setting for a control nothing in
+    the protocol reads is refused with reason ``unused``.
 
     Pass a `parent_loader` (typically built via
     `refrain.compose.filesystem_loader([...])`) if the protocol uses
@@ -4718,9 +4786,13 @@ def resolve(
 
     # Band axis first (replicate the per-band subgraph per `bands` entry), then
     # the per-site set axis — composing into the band × channel cross product.
+    # Which controls the protocol reads, taken before fan-out rewrites a set
+    # placement's name out of its montage. A setting or binding for a control
+    # nothing reads is refused rather than silently compiling the default.
+    read = _controls_read(composed) if (bindings or settings) else None
     composed = band_fan_out(composed)
     composed = fan_out(composed, bindings or {}, amp=amp)
-    return _Resolver(composed, amp, bindings, settings).resolve()
+    return _Resolver(composed, amp, bindings, settings, read_controls=read).resolve()
 
 
 __all__ = ["resolve", "ResolveError", "CompileSettingError", "SettingIssue"]
