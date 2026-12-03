@@ -18,11 +18,19 @@ The exposed API (mirrors the pyo3 binding):
 - `RefrainCore(irJson, sampleRateHz, channelNames)` — constructor; throws
   `RefrainError.InvalidIr` if the IR-JSON fails to deserialize.
 - `start(skipWarmup)`, `stop()`
-- `stepChunkEvents(chunk: [Double], nChannels: UInt32) -> [Event]` — uniffi has
+- `stepChunkEvents(chunk: [Double], nChannels: UInt32) throws -> [Event]` — uniffi has
   no 2-D type, so the chunk is a **flat, row-major** `n_samples * n_channels`
   buffer plus `nChannels`. It is reshaped to rows internally via the shared
   `eval::rows_from_flat` helper and forwarded to the unchanged evaluator.
+  Throws `RefrainError.SessionStopped` once the session has stopped (after
+  `stop()`, or on its own after the last timed phase), and
+  `RefrainError.InvalidChunk` when `nChannels` is 0 or the buffer is not a
+  whole number of rows. Neither changes the session. (Before 0.29.1 both were
+  Rust panics, which abort an iOS app.)
 - `Event { timestampS, channel, kind, value }` (value is nullable / optional).
+- `RefrainError` is a *flat* uniffi error (`#[uniffi(flat_error)]`): every case
+  carries one string. Swift: `RefrainError.InvalidIr(message:)` etc. Kotlin:
+  `RefrainException.InvalidIr` etc., with the text in `Throwable.message`.
 
 > `setControl` / `lastTaps` are intentionally **not** exposed yet (later
 > milestone).
@@ -63,6 +71,12 @@ cargo run --release --features uniffi --bin uniffi-bindgen -- \
 ```
 
 On Linux CI, swap `librefrain_core.dylib` → `librefrain_core.so`.
+
+`--library` mode reads `refrain-core/uniffi.toml`, which sets
+`[bindings.kotlin] android = true`: the Kotlin uses Android's `SystemCleaner`
+on API 34+ and imports `android.os.Build` and `androidx.annotation.RequiresApi`.
+It therefore compiles against `android.jar` + `androidx.annotation` + JNA, not
+plain JVM (the `kotlin-compile` CI job below does exactly that).
 
 > Note: the Kotlin generator tries to auto-format with `ktlint`; if `ktlint`
 > isn't on PATH it prints a harmless warning and emits unformatted (but valid)
@@ -194,6 +208,15 @@ macOS host with the two cross-compile targets installed:
 rustup target add aarch64-apple-ios aarch64-linux-android
 PYTHONPATH="$PWD" python refrain-core/tools/check_bindings.py
 ```
+
+### `kotlin-compile` (ubuntu-latest)
+
+Runs on every push/PR. `bindings-verify` proves the committed Kotlin is what
+uniffi generates, not that it compiles (v0.29.0 shipped a Kotlin binding that
+Kotlin 2.2 rejects). This job compiles the committed
+`kotlin/uniffi/refrain_core/refrain_core.kt` with `kotlinc` 2.2.21 against the
+runner's newest `android.jar`, `androidx.annotation:annotation-jvm` and JNA,
+each download pinned by SHA-256.
 
 ### `ios-xcframework` (self-hosted macOS runner — UNVALIDATED in CI)
 

@@ -615,8 +615,13 @@ public protocol RefrainCoreProtocol: AnyObject, Sendable {
      * plus `n_channels`; it is reshaped into rows via the shared
      * `eval::rows_from_flat` helper (same reshape contract as the pyo3 path)
      * and forwarded to the unchanged `step_chunk_events`.
+     *
+     * Throws `RefrainError.SessionStopped` once the session has stopped
+     * (after `stop()`, or after it ran past its last phase), and
+     * `RefrainError.InvalidChunk` for a buffer that cannot be split into
+     * `n_channels`-wide rows. Neither changes the session's state.
      */
-    func stepChunkEvents(chunk: [Double], nChannels: UInt32)  -> [Event]
+    func stepChunkEvents(chunk: [Double], nChannels: UInt32) throws  -> [Event]
     
     /**
      * `eval::Evaluator::stop`: end the session.
@@ -853,9 +858,14 @@ open func start(skipWarmup: Bool)  {try! rustCall() {
      * plus `n_channels`; it is reshaped into rows via the shared
      * `eval::rows_from_flat` helper (same reshape contract as the pyo3 path)
      * and forwarded to the unchanged `step_chunk_events`.
+     *
+     * Throws `RefrainError.SessionStopped` once the session has stopped
+     * (after `stop()`, or after it ran past its last phase), and
+     * `RefrainError.InvalidChunk` for a buffer that cannot be split into
+     * `n_channels`-wide rows. Neither changes the session's state.
      */
-open func stepChunkEvents(chunk: [Double], nChannels: UInt32) -> [Event]  {
-    return try!  FfiConverterSequenceTypeEvent.lift(try! rustCall() {
+open func stepChunkEvents(chunk: [Double], nChannels: UInt32)throws  -> [Event]  {
+    return try  FfiConverterSequenceTypeEvent.lift(try rustCallWithError(FfiConverterTypeRefrainError_lift) {
     uniffi_refrain_core_fn_method_refraincore_step_chunk_events(self.uniffiClonePointer(),
         FfiConverterSequenceDouble.lower(chunk),
         FfiConverterUInt32.lower(nChannels),$0
@@ -1266,9 +1276,8 @@ public func FfiConverterTypeSeedReport_lower(_ value: SeedReport) -> RustBuffer 
 
 
 /**
- * Errors surfaced across the FFI boundary. Currently the only fallible step
- * is deserializing the IR-JSON wire format. `Display`/`Error` are implemented
- * by hand to avoid pulling in `thiserror` just for one variant.
+ * Errors surfaced across the FFI boundary. Each case carries a
+ * human-readable `message`.
  */
 public enum RefrainError: Swift.Error {
 
@@ -1277,20 +1286,33 @@ public enum RefrainError: Swift.Error {
     /**
      * The IR-JSON string could not be deserialized into a `Protocol`.
      */
-    case InvalidIr(message: String
-    )
+    case InvalidIr(message: String)
+    
     /**
      * `set_control` was called with a name that is not a declared control
      * (mirrors the Python evaluator raising `KeyError`).
      */
-    case UnknownControl(message: String
-    )
+    case UnknownControl(message: String)
+    
     /**
      * An advice operation (`apply_advice`/`dismiss_advice`) failed — mirrors
      * the Python evaluator raising `AdviceError`.
      */
-    case Advice(message: String
-    )
+    case Advice(message: String)
+    
+    /**
+     * `step_chunk_events` was called once the session had stopped, either by
+     * `stop()` or by running past its last phase (mirrors the Python
+     * evaluator raising `RuntimeError`). The session state is unchanged.
+     */
+    case SessionStopped(message: String)
+    
+    /**
+     * The chunk handed to `step_chunk_events` cannot be split into rows:
+     * `n_channels` is 0, or the buffer length is not a multiple of it.
+     */
+    case InvalidChunk(message: String)
+    
 }
 
 
@@ -1309,15 +1331,26 @@ public struct FfiConverterTypeRefrainError: FfiConverterRustBuffer {
         
         case 1: return .InvalidIr(
             message: try FfiConverterString.read(from: &buf)
-            )
+        )
+        
         case 2: return .UnknownControl(
             message: try FfiConverterString.read(from: &buf)
-            )
+        )
+        
         case 3: return .Advice(
             message: try FfiConverterString.read(from: &buf)
-            )
+        )
+        
+        case 4: return .SessionStopped(
+            message: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .InvalidChunk(
+            message: try FfiConverterString.read(from: &buf)
+        )
+        
 
-         default: throw UniffiInternalError.unexpectedEnumCase
+        default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
 
@@ -1327,21 +1360,18 @@ public struct FfiConverterTypeRefrainError: FfiConverterRustBuffer {
         
 
         
-        
-        case let .InvalidIr(message):
+        case .InvalidIr(_ /* message is ignored*/):
             writeInt(&buf, Int32(1))
-            FfiConverterString.write(message, into: &buf)
-            
-        
-        case let .UnknownControl(message):
+        case .UnknownControl(_ /* message is ignored*/):
             writeInt(&buf, Int32(2))
-            FfiConverterString.write(message, into: &buf)
-            
-        
-        case let .Advice(message):
+        case .Advice(_ /* message is ignored*/):
             writeInt(&buf, Int32(3))
-            FfiConverterString.write(message, into: &buf)
-            
+        case .SessionStopped(_ /* message is ignored*/):
+            writeInt(&buf, Int32(4))
+        case .InvalidChunk(_ /* message is ignored*/):
+            writeInt(&buf, Int32(5))
+
+        
         }
     }
 }
@@ -1611,7 +1641,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_refrain_core_checksum_method_refraincore_start() != 44094) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_refrain_core_checksum_method_refraincore_step_chunk_events() != 4919) {
+    if (uniffi_refrain_core_checksum_method_refraincore_step_chunk_events() != 31569) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_refrain_core_checksum_method_refraincore_stop() != 57124) {

@@ -52,6 +52,67 @@ jobs:
         run: python refrain-core/tools/check_bindings.py
 
   # ---------------------------------------------------------------------------
+  # Job 1b: kotlin-compile
+  #
+  # bindings-verify proves the committed Kotlin is what uniffi generates; it
+  # never compiled it, and v0.29.0 shipped a binding Kotlin 2.2 rejects
+  # (RefrainError's `message` field clashed with Throwable.message). This job
+  # compiles the committed file with the Kotlin version Android apps use,
+  # against android.jar (the binding is generated with `android = true`, see
+  # refrain-core/uniffi.toml), androidx.annotation and JNA. Every download is
+  # pinned by SHA-256.
+  # ---------------------------------------------------------------------------
+  kotlin-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Compile bindings/kotlin with kotlinc
+        env:
+          KOTLIN_VERSION: "2.2.21"
+          KOTLIN_SHA256: a623871f1cd9c938946948b70ef9170879f0758043885bbd30c32f024e511714
+          JNA_VERSION: "5.17.0"
+          JNA_SHA256: b3a9408e7c51e08ef0e3bfcc08f443f6ec0f6191ba8cd7c18d53d2b22e5bdbc0
+          ANDROIDX_ANNOTATION_VERSION: "1.9.1"
+          ANDROIDX_ANNOTATION_SHA256: 1e343917ebf27ba96fe4dc52b1cad7fd32b738fbc6355bb6cd5b3b305d7212d0
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/kotlin-compile"
+          mkdir -p "$work"
+
+          curl -fsSL -o "$work/kotlinc.zip" \
+            "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip"
+          curl -fsSL -o "$work/jna.jar" \
+            "https://repo1.maven.org/maven2/net/java/dev/jna/jna/${JNA_VERSION}/jna-${JNA_VERSION}.jar"
+          curl -fsSL -o "$work/androidx-annotation.jar" \
+            "https://dl.google.com/android/maven2/androidx/annotation/annotation-jvm/${ANDROIDX_ANNOTATION_VERSION}/annotation-jvm-${ANDROIDX_ANNOTATION_VERSION}.jar"
+          echo "${KOTLIN_SHA256}  $work/kotlinc.zip" | sha256sum -c -
+          echo "${JNA_SHA256}  $work/jna.jar" | sha256sum -c -
+          echo "${ANDROIDX_ANNOTATION_SHA256}  $work/androidx-annotation.jar" | sha256sum -c -
+          unzip -q "$work/kotlinc.zip" -d "$work"
+
+          # The runner image ships the Android SDK. The binding references
+          # API 34 (UPSIDE_DOWN_CAKE), so take the newest installed platform.
+          android_jar="$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)"
+          if [ -z "$android_jar" ]; then
+            echo "no android.jar under $ANDROID_HOME/platforms" >&2
+            exit 1
+          fi
+          echo "android.jar: $android_jar"
+
+          "$work/kotlinc/bin/kotlinc" -version
+          "$work/kotlinc/bin/kotlinc" \
+            -cp "$work/jna.jar:$work/androidx-annotation.jar:$android_jar" \
+            -d "$work/classes" \
+            refrain-core/bindings/kotlin/uniffi/refrain_core/refrain_core.kt
+
+  # ---------------------------------------------------------------------------
   # Job 2: ios-xcframework
   #
   # Runs on a GitHub-hosted macos-14 (Apple-silicon) runner — Xcode is
