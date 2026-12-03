@@ -5,6 +5,45 @@ based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/) — minor
 bumps are additive; major bumps may break compatibility.
 
+## [Unreleased]
+
+Mobile (uniffi) bridge fixes only. The evaluator, the IR and the Python
+package are unchanged: the same IR stepped with the same chunks gives the
+same events, values and taps as 0.29.0.
+
+### Fixed
+
+- **The Kotlin binding compiles.** Every `RefrainError` case had a field named
+  `message`, and uniffi 0.29.5 turned each into a `val message` plus an
+  `override val message` getter, which Kotlin 2.2 rejects as conflicting
+  declarations. `RefrainError` is now a flat uniffi error
+  (`#[uniffi(flat_error)]`). Kotlin: `RefrainException.InvalidIr` etc., with
+  the text in `Throwable.message`. Swift is source-compatible:
+  still `RefrainError.InvalidIr(message: String)` etc., carrying the same text
+  as before.
+- **Stepping a stopped session throws instead of panicking.**
+  `stepChunkEvents` after `stop()`, or after the session ran past its last
+  timed phase, hit a Rust panic, which aborts an iOS app. It now throws the
+  new `RefrainError.SessionStopped` and leaves the session as it was. A chunk
+  that cannot be split into rows (`nChannels` 0, or a buffer that is not a
+  whole number of rows) was also a panic; it now throws the new
+  `RefrainError.InvalidChunk` and consumes nothing.
+
+  **Swift source change:** `stepChunkEvents` is now `throws`, so call sites
+  need `try`, and an exhaustive `switch` over `RefrainError` needs the two new
+  cases. Kotlin call sites are unaffected (`@Throws` only).
+
+### Changed
+
+- **The Kotlin binding is generated for Android** (`[bindings.kotlin]
+  android = true` in the new `refrain-core/uniffi.toml`): it uses Android's
+  `SystemCleaner` on API 34+ and JNA's cleaner below that, and needs
+  `androidx.annotation` on the compile classpath.
+- **CI compiles the Kotlin binding.** A new `kotlin-compile` job in
+  `mobile.yml` builds the committed binding with Kotlin 2.2.21 against
+  `android.jar`, `androidx.annotation` and JNA. The existing drift gate only
+  checked that the committed file matched the generator.
+
 ## [0.29.0] — 2026-11-30
 
 ### Added

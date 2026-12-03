@@ -9,16 +9,27 @@
 
 use std::sync::Mutex;
 
-use crate::eval::{rows_from_flat, Evaluator, Event as CoreEvent};
+use crate::eval::{rows_from_flat, Evaluator, Event as CoreEvent, State};
 use crate::ir::Protocol;
 
 // NB: `uniffi::setup_scaffolding!()` lives at the crate root (lib.rs); it
 // generates the crate-level `UniFfiTag` the derive macros below resolve to.
 
-/// Errors surfaced across the FFI boundary. Currently the only fallible step
-/// is deserializing the IR-JSON wire format. `Display`/`Error` are implemented
-/// by hand to avoid pulling in `thiserror` just for one variant.
+/// Errors surfaced across the FFI boundary. Each case carries a
+/// human-readable `message`.
+//
+// `flat_error`: uniffi sends only the variant and its `Display` string across
+// the FFI, not the fields. Without it, the Kotlin generator (uniffi 0.29.5)
+// emits a `val message` field plus an `override val message` getter on each
+// exception class, which Kotlin rejects as conflicting declarations, so the
+// Kotlin binding did not compile. Swift's shape is unchanged: a flat error is
+// still `case InvalidIr(message: String)`. `Display` therefore prints the bare
+// message, so Swift receives the same text it did before `flat_error`.
+//
+// Keep the doc comments on these variants as they are unless you mean to
+// regenerate the bindings: uniffi copies `///` text into the Swift and Kotlin.
 #[derive(Debug, uniffi::Error)]
+#[uniffi(flat_error)]
 pub enum RefrainError {
     /// The IR-JSON string could not be deserialized into a `Protocol`.
     InvalidIr { message: String },
@@ -28,18 +39,23 @@ pub enum RefrainError {
     /// An advice operation (`apply_advice`/`dismiss_advice`) failed — mirrors
     /// the Python evaluator raising `AdviceError`.
     Advice { message: String },
+    /// `step_chunk_events` was called once the session had stopped, either by
+    /// `stop()` or by running past its last phase (mirrors the Python
+    /// evaluator raising `RuntimeError`). The session state is unchanged.
+    SessionStopped { message: String },
+    /// The chunk handed to `step_chunk_events` cannot be split into rows:
+    /// `n_channels` is 0, or the buffer length is not a multiple of it.
+    InvalidChunk { message: String },
 }
 
 impl std::fmt::Display for RefrainError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RefrainError::InvalidIr { message } => {
-                write!(f, "IR-JSON deserialization failed: {message}")
-            }
-            RefrainError::UnknownControl { message } => {
-                write!(f, "set_control: {message}")
-            }
-            RefrainError::Advice { message } => write!(f, "advice: {message}"),
+            RefrainError::InvalidIr { message }
+            | RefrainError::UnknownControl { message }
+            | RefrainError::Advice { message }
+            | RefrainError::SessionStopped { message }
+            | RefrainError::InvalidChunk { message } => f.write_str(message),
         }
     }
 }
@@ -196,15 +212,37 @@ impl RefrainCore {
     /// plus `n_channels`; it is reshaped into rows via the shared
     /// `eval::rows_from_flat` helper (same reshape contract as the pyo3 path)
     /// and forwarded to the unchanged `step_chunk_events`.
-    pub fn step_chunk_events(&self, chunk: Vec<f64>, n_channels: u32) -> Vec<Event> {
-        let rows = rows_from_flat(&chunk, n_channels as usize);
-        self.inner
-            .lock()
-            .unwrap()
-            .step_chunk_events(&rows)
-            .into_iter()
-            .map(Event::from)
-            .collect()
+    ///
+    /// Throws `RefrainError.SessionStopped` once the session has stopped
+    /// (after `stop()`, or after it ran past its last phase), and
+    /// `RefrainError.InvalidChunk` for a buffer that cannot be split into
+    /// `n_channels`-wide rows. Neither changes the session's state.
+    pub fn step_chunk_events(
+        &self,
+        chunk: Vec<f64>,
+        n_channels: u32,
+    ) -> Result<Vec<Event>, RefrainError> {
+        // Both checks happen here, before the evaluator is touched: the
+        // evaluator and `rows_from_flat` panic on these inputs, and a panic
+        // across the FFI aborts an iOS app.
+        let n = n_channels as usize;
+        if n == 0 || chunk.len() % n != 0 {
+            return Err(RefrainError::InvalidChunk {
+                message: format!(
+                    "step_chunk_events: buffer length {} is not a whole number of rows of \
+                     n_channels {n_channels}",
+                    chunk.len()
+                ),
+            });
+        }
+        let mut evaluator = self.inner.lock().unwrap();
+        if evaluator.state() == State::Stopped {
+            return Err(RefrainError::SessionStopped {
+                message: "step_chunk_events called after the session stopped".to_string(),
+            });
+        }
+        let rows = rows_from_flat(&chunk, n);
+        Ok(evaluator.step_chunk_events(&rows).into_iter().map(Event::from).collect())
     }
 
     /// `eval::Evaluator::advance_phase`: end the current phase now, enter the
@@ -336,7 +374,7 @@ mod tests {
         let mut got: Vec<Event> = Vec::new();
         for chunk in rows.chunks(chunk_size) {
             let flat: Vec<f64> = chunk.iter().flatten().copied().collect();
-            got.extend(core.step_chunk_events(flat, n_channels));
+            got.extend(core.step_chunk_events(flat, n_channels).unwrap());
         }
 
         assert_eq!(got.len(), want.len(), "event count mismatch");
@@ -347,5 +385,81 @@ mod tests {
             assert!((g.timestamp_s - w.timestamp_s).abs() <= 1e-12);
             assert_eq!(g.value, w.value);
         }
+    }
+
+    /// `micro_05_reward` with a single 500 ms timed phase, so the session
+    /// stops itself after 128 samples at 256 Hz.
+    fn self_stopping_core() -> std::sync::Arc<RefrainCore> {
+        let mut ir: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string("tests/fixtures/micro_05_reward.ir.json").unwrap(),
+        )
+        .unwrap();
+        ir["session"] = serde_json::json!({ "phases": [
+            { "name": "only", "duration_ms": 500.0, "output_muted": false }
+        ]});
+        RefrainCore::new(ir.to_string(), 256.0, vec!["Cz".to_string()]).unwrap()
+    }
+
+    /// Stepping a session that stopped itself (ran past its last phase) used
+    /// to panic in the evaluator, which aborts an iOS app. It is now an error,
+    /// and it leaves the session as it was: still stopped, still erroring.
+    #[test]
+    fn step_after_self_stop_is_an_error() {
+        let core = self_stopping_core();
+        core.start(true);
+        // 2 x 64 samples finish the 128-sample phase; the evaluator stops at
+        // the end of that chunk. (`current_phase()` still reports phase 0:
+        // it describes the chunk just run.)
+        for _ in 0..2 {
+            core.step_chunk_events(vec![1.0; 64], 1).unwrap();
+        }
+        for _ in 0..2 {
+            match core.step_chunk_events(vec![1.0; 64], 1) {
+                Err(RefrainError::SessionStopped { .. }) => {}
+                other => panic!("expected SessionStopped, got {other:?}"),
+            }
+        }
+        // The mutex is not poisoned: the handle still answers, and the
+        // evaluator is stopped (advance_phase is a no-op only when stopped).
+        assert_eq!(core.current_phase().index, 0);
+        assert!(!core.advance_phase());
+    }
+
+    #[test]
+    fn step_after_explicit_stop_is_an_error() {
+        let core = self_stopping_core();
+        core.start(true);
+        core.step_chunk_events(vec![1.0; 64], 1).unwrap();
+        core.stop();
+        assert!(matches!(
+            core.step_chunk_events(vec![1.0; 64], 1),
+            Err(RefrainError::SessionStopped { .. })
+        ));
+        // `start` begins a new session; stepping works again.
+        core.start(true);
+        core.step_chunk_events(vec![1.0; 64], 1).unwrap();
+    }
+
+    #[test]
+    fn malformed_chunk_is_an_error_and_does_not_advance() {
+        let core = self_stopping_core();
+        core.start(true);
+        for (chunk, n_channels) in [(vec![1.0; 64], 0), (vec![1.0; 63], 2)] {
+            assert!(matches!(
+                core.step_chunk_events(chunk, n_channels),
+                Err(RefrainError::InvalidChunk { .. })
+            ));
+        }
+        // Nothing was consumed: the 500 ms phase still needs its 128 samples.
+        core.step_chunk_events(vec![1.0; 64], 1).unwrap();
+        assert_eq!(core.current_phase().index, 0);
+    }
+
+    /// Across the FFI a flat error carries its `Display` text, so `Display`
+    /// is the bare message: Swift sees the text it saw before `flat_error`.
+    #[test]
+    fn error_display_is_the_bare_message() {
+        let e = RefrainError::InvalidIr { message: "bad json".to_string() };
+        assert_eq!(e.to_string(), "bad json");
     }
 }

@@ -30,6 +30,8 @@ import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.ConcurrentHashMap
+import android.os.Build
+import androidx.annotation.RequiresApi
 import java.util.concurrent.atomic.AtomicBoolean
 
 // This is a helper for safely working with byte buffers returned from the Rust code.
@@ -1061,7 +1063,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_refrain_core_checksum_method_refraincore_start() != 44094.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_refrain_core_checksum_method_refraincore_step_chunk_events() != 4919.toShort()) {
+    if (lib.uniffi_refrain_core_checksum_method_refraincore_step_chunk_events() != 31569.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_refrain_core_checksum_method_refraincore_stop() != 57124.toShort()) {
@@ -1187,28 +1189,28 @@ private class UniffiJnaCleanable(
 // using Android or not.
 // There are further runtime checks to chose the correct implementation
 // of the cleaner.
+
+
 private fun UniffiCleaner.Companion.create(): UniffiCleaner =
-    try {
-        // For safety's sake: if the library hasn't been run in android_cleaner = true
-        // mode, but is being run on Android, then we still need to think about
-        // Android API versions.
-        // So we check if java.lang.ref.Cleaner is there, and use that…
-        java.lang.Class.forName("java.lang.ref.Cleaner")
-        JavaLangRefCleaner()
-    } catch (e: ClassNotFoundException) {
-        // … otherwise, fallback to the JNA cleaner.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        AndroidSystemCleaner()
+    } else {
         UniffiJnaCleaner()
     }
 
-private class JavaLangRefCleaner : UniffiCleaner {
-    val cleaner = java.lang.ref.Cleaner.create()
+// The SystemCleaner, available from API Level 33.
+// Some API Level 33 OSes do not support using it, so we require API Level 34.
+@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+private class AndroidSystemCleaner : UniffiCleaner {
+    val cleaner = android.system.SystemCleaner.cleaner()
 
     override fun register(value: Any, cleanUpTask: Runnable): UniffiCleaner.Cleanable =
-        JavaLangRefCleanable(cleaner.register(value, cleanUpTask))
+        AndroidSystemCleanable(cleaner.register(value, cleanUpTask))
 }
 
-private class JavaLangRefCleanable(
-    val cleanable: java.lang.ref.Cleaner.Cleanable
+@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+private class AndroidSystemCleanable(
+    private val cleanable: java.lang.ref.Cleaner.Cleanable,
 ) : UniffiCleaner.Cleanable {
     override fun clean() = cleanable.clean()
 }
@@ -1570,6 +1572,11 @@ public interface RefrainCoreInterface {
      * plus `n_channels`; it is reshaped into rows via the shared
      * `eval::rows_from_flat` helper (same reshape contract as the pyo3 path)
      * and forwarded to the unchanged `step_chunk_events`.
+     *
+     * Throws `RefrainError.SessionStopped` once the session has stopped
+     * (after `stop()`, or after it ran past its last phase), and
+     * `RefrainError.InvalidChunk` for a buffer that cannot be split into
+     * `n_channels`-wide rows. Neither changes the session's state.
      */
     fun `stepChunkEvents`(`chunk`: List<kotlin.Double>, `nChannels`: kotlin.UInt): List<Event>
     
@@ -1908,10 +1915,16 @@ open class RefrainCore: Disposable, AutoCloseable, RefrainCoreInterface
      * plus `n_channels`; it is reshaped into rows via the shared
      * `eval::rows_from_flat` helper (same reshape contract as the pyo3 path)
      * and forwarded to the unchanged `step_chunk_events`.
-     */override fun `stepChunkEvents`(`chunk`: List<kotlin.Double>, `nChannels`: kotlin.UInt): List<Event> {
+     *
+     * Throws `RefrainError.SessionStopped` once the session has stopped
+     * (after `stop()`, or after it ran past its last phase), and
+     * `RefrainError.InvalidChunk` for a buffer that cannot be split into
+     * `n_channels`-wide rows. Neither changes the session's state.
+     */
+    @Throws(RefrainException::class)override fun `stepChunkEvents`(`chunk`: List<kotlin.Double>, `nChannels`: kotlin.UInt): List<Event> {
             return FfiConverterSequenceTypeEvent.lift(
     callWithPointer {
-    uniffiRustCall() { _status ->
+    uniffiRustCallWithError(RefrainException) { _status ->
     UniffiLib.INSTANCE.uniffi_refrain_core_fn_method_refraincore_step_chunk_events(
         it, FfiConverterSequenceDouble.lower(`chunk`),FfiConverterUInt.lower(`nChannels`),_status)
 }
@@ -2142,53 +2155,45 @@ public object FfiConverterTypeSeedReport: FfiConverterRustBuffer<SeedReport> {
 
 
 /**
- * Errors surfaced across the FFI boundary. Currently the only fallible step
- * is deserializing the IR-JSON wire format. `Display`/`Error` are implemented
- * by hand to avoid pulling in `thiserror` just for one variant.
+ * Errors surfaced across the FFI boundary. Each case carries a
+ * human-readable `message`.
  */
-sealed class RefrainException: kotlin.Exception() {
-    
+sealed class RefrainException(message: String): kotlin.Exception(message) {
+        
     /**
      * The IR-JSON string could not be deserialized into a `Protocol`.
      */
-    class InvalidIr(
+        class InvalidIr(message: String) : RefrainException(message)
         
-        val `message`: kotlin.String
-        ) : RefrainException() {
-        override val message
-            get() = "message=${ `message` }"
-    }
-    
     /**
      * `set_control` was called with a name that is not a declared control
      * (mirrors the Python evaluator raising `KeyError`).
      */
-    class UnknownControl(
+        class UnknownControl(message: String) : RefrainException(message)
         
-        val `message`: kotlin.String
-        ) : RefrainException() {
-        override val message
-            get() = "message=${ `message` }"
-    }
-    
     /**
      * An advice operation (`apply_advice`/`dismiss_advice`) failed — mirrors
      * the Python evaluator raising `AdviceError`.
      */
-    class Advice(
+        class Advice(message: String) : RefrainException(message)
         
-        val `message`: kotlin.String
-        ) : RefrainException() {
-        override val message
-            get() = "message=${ `message` }"
-    }
-    
+    /**
+     * `step_chunk_events` was called once the session had stopped, either by
+     * `stop()` or by running past its last phase (mirrors the Python
+     * evaluator raising `RuntimeError`). The session state is unchanged.
+     */
+        class SessionStopped(message: String) : RefrainException(message)
+        
+    /**
+     * The chunk handed to `step_chunk_events` cannot be split into rows:
+     * `n_channels` is 0, or the buffer length is not a multiple of it.
+     */
+        class InvalidChunk(message: String) : RefrainException(message)
+        
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<RefrainException> {
         override fun lift(error_buf: RustBuffer.ByValue): RefrainException = FfiConverterTypeRefrainError.lift(error_buf)
     }
-
-    
 }
 
 /**
@@ -2197,56 +2202,41 @@ sealed class RefrainException: kotlin.Exception() {
 public object FfiConverterTypeRefrainError : FfiConverterRustBuffer<RefrainException> {
     override fun read(buf: ByteBuffer): RefrainException {
         
-
-        return when(buf.getInt()) {
-            1 -> RefrainException.InvalidIr(
-                FfiConverterString.read(buf),
-                )
-            2 -> RefrainException.UnknownControl(
-                FfiConverterString.read(buf),
-                )
-            3 -> RefrainException.Advice(
-                FfiConverterString.read(buf),
-                )
+            return when(buf.getInt()) {
+            1 -> RefrainException.InvalidIr(FfiConverterString.read(buf))
+            2 -> RefrainException.UnknownControl(FfiConverterString.read(buf))
+            3 -> RefrainException.Advice(FfiConverterString.read(buf))
+            4 -> RefrainException.SessionStopped(FfiConverterString.read(buf))
+            5 -> RefrainException.InvalidChunk(FfiConverterString.read(buf))
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
+        
     }
 
     override fun allocationSize(value: RefrainException): ULong {
-        return when(value) {
-            is RefrainException.InvalidIr -> (
-                // Add the size for the Int that specifies the variant plus the size needed for all fields
-                4UL
-                + FfiConverterString.allocationSize(value.`message`)
-            )
-            is RefrainException.UnknownControl -> (
-                // Add the size for the Int that specifies the variant plus the size needed for all fields
-                4UL
-                + FfiConverterString.allocationSize(value.`message`)
-            )
-            is RefrainException.Advice -> (
-                // Add the size for the Int that specifies the variant plus the size needed for all fields
-                4UL
-                + FfiConverterString.allocationSize(value.`message`)
-            )
-        }
+        return 4UL
     }
 
     override fun write(value: RefrainException, buf: ByteBuffer) {
         when(value) {
             is RefrainException.InvalidIr -> {
                 buf.putInt(1)
-                FfiConverterString.write(value.`message`, buf)
                 Unit
             }
             is RefrainException.UnknownControl -> {
                 buf.putInt(2)
-                FfiConverterString.write(value.`message`, buf)
                 Unit
             }
             is RefrainException.Advice -> {
                 buf.putInt(3)
-                FfiConverterString.write(value.`message`, buf)
+                Unit
+            }
+            is RefrainException.SessionStopped -> {
+                buf.putInt(4)
+                Unit
+            }
+            is RefrainException.InvalidChunk -> {
+                buf.putInt(5)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

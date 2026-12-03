@@ -1,0 +1,10 @@
+# uniffi binding-generator config. In `--library` mode uniffi reads this file
+# from the crate root, so tools/check_bindings.py and the commands in
+# bindings/README.md pick it up with no extra flag.
+
+[bindings.kotlin]
+# The Kotlin binding ships in an Android app: use Android's SystemCleaner on
+# API 34+ (JNA's cleaner below that). The generated file then imports
+# android.os.Build and androidx.annotation.RequiresApi, so it compiles against
+# android.jar + androidx.annotation, not plain JVM; CI compiles it that way.
+android = true
