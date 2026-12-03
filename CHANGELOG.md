@@ -5,7 +5,7 @@ based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/) — minor
 bumps are additive; major bumps may break compatibility.
 
-## [Unreleased]
+## [0.29.1] — 2026-12-03
 
 Mobile (uniffi) bridge fixes only. The evaluator, the IR and the Python
 package are unchanged: the same IR stepped with the same chunks gives the
