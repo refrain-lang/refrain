@@ -1,0 +1,124 @@
+{
+ "advisor_ap.ir.json": {
+  "": [
+   null,
+   null
+  ]
+ },
+ "advisor_two_band.ir.json": {
+  "": [
+   {
+    "control": "b_uv",
+    "above": true,
+    "pct": null,
+    "pct_control": "b_pct"
+   },
+   {
+    "control": "a_uv",
+    "above": false,
+    "pct": null,
+    "pct_control": "a_pct"
+   },
+   null
+  ]
+ },
+ "autopilot_alpha_theta.ir.json": {
+  "": [
+   null,
+   null
+  ]
+ },
+ "autopilot_staged.ir.json": {
+  "alpha_reward": [
+   null
+  ],
+  "theta_reward": [
+   {
+    "control": "t_uv",
+    "above": true,
+    "pct": 50.0,
+    "pct_control": null
+   },
+   null
+  ]
+ },
+ "composite_smr_theta.ir.json": {
+  "": [
+   null
+  ]
+ },
+ "micro_01_passthrough.ir.json": {},
+ "micro_02_bandpass.ir.json": {},
+ "micro_03_envelope.ir.json": {},
+ "micro_04_threshold.ir.json": {},
+ "micro_05_reward.ir.json": {
+  "": [
+   null,
+   null
+  ]
+ },
+ "micro_06_coherence.ir.json": {},
+ "micro_07_ilf.ir.json": {
+  "": [
+   null
+  ]
+ },
+ "micro_08_bandpower.ir.json": {
+  "": [
+   null
+  ]
+ },
+ "micro_09_inhibit.ir.json": {},
+ "micro_10_autocorr.ir.json": {},
+ "micro_11_control_expr.ir.json": {},
+ "micro_12_control_param_slots.ir.json": {
+  "": [
+   null
+  ]
+ },
+ "micro_13_band_envelope.ir.json": {},
+ "micro_14_tolerance.ir.json": {
+  "": [
+   null
+  ]
+ },
+ "micro_15_artifact_gate.ir.json": {
+  "": [
+   null
+  ]
+ },
+ "micro_16_band_envelope_weighted.ir.json": {},
+ "micro_passthrough_identity.ir.json": {},
+ "output_dwell_event.ir.json": {},
+ "output_dwell_rearm.ir.json": {},
+ "output_dwell_rearm_tunable.ir.json": {},
+ "realistic_smr.ir.json": {
+  "": [
+   null,
+   null,
+   null
+  ]
+ },
+ "reseed_staged.ir.json": {
+  "block_one_reward": [
+   {
+    "control": "smr_threshold_uv",
+    "above": true,
+    "pct": 50.0,
+    "pct_control": null
+   }
+  ],
+  "block_two_reward": [
+   {
+    "control": "smr_threshold_uv",
+    "above": true,
+    "pct": 50.0,
+    "pct_control": null
+   }
+  ]
+ },
+ "seed_exprpos.ir.json": {},
+ "seed_run.ir.json": {},
+ "seed_scale_emg.ir.json": {},
+ "seed_smr_baseline.ir.json": {}
+}

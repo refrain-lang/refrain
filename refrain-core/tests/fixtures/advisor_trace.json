@@ -29,6 +29,45 @@
   ],
   "inhibit_controls": []
  },
+ "advisor_two_band.ir.json": {
+  "bundles": {
+   "": {
+    "combine": "all",
+    "checks": [
+     {
+      "name": "beta",
+      "knob": "b_uv",
+      "higher_is": "harder",
+      "controls": [
+       "b_uv"
+      ]
+     },
+     {
+      "name": "alpha",
+      "knob": "a_uv",
+      "higher_is": "easier",
+      "controls": [
+       "a_uv"
+      ]
+     },
+     {
+      "name": "g_clear",
+      "knob": "g_uv",
+      "higher_is": "easier",
+      "controls": [
+       "g_uv"
+      ]
+     }
+    ]
+   }
+  },
+  "check_controls": [
+   "a_uv",
+   "b_uv",
+   "g_uv"
+  ],
+  "inhibit_controls": []
+ },
  "autopilot_alpha_theta.ir.json": {
   "bundles": {
    "": {

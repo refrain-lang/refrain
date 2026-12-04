@@ -193,6 +193,9 @@ pub struct AutopilotDecl {
     pub equipment_settle_samples: Option<u64>,
     #[serde(default)]
     pub tighten_first: Vec<String>,
+    /// Emitted only when declared; absent = rebalancing off (spec §7.10.3 step 7).
+    #[serde(default)]
+    pub balance_margin: Option<f64>,
     #[serde(default)]
     pub guards: BTreeMap<String, GuardDecl>,
     #[serde(default)]

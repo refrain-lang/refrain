@@ -276,8 +276,8 @@ def _gen_advisor_fixtures() -> None:
     from refrain import parse
     from refrain.resolver import resolve
     from refrain.advisor import AdviceError, Advisor, facts_from_json
-    from refrain.advisor_trace import trace_protocol
-    from tests._autopilot_fixtures import ap
+    from refrain.advisor_trace import design_sources, trace_protocol
+    from tests._autopilot_fixtures import ap, two_band
     from advisor_scenarios import SCENARIOS  # same directory as this script
 
     sr = 256.0
@@ -306,6 +306,11 @@ def _gen_advisor_fixtures() -> None:
         scenarios[name] = {"ir": ir, "sample_rate_hz": sr, "steps": steps}
     (FIX / "advisor_scenarios.json").write_text(json.dumps(scenarios) + "\n")
 
+    # Written before the globs below read the directory, so a second run in
+    # place emits exactly what the first did (verify_fixtures.py compares).
+    two_ir = ir_to_json_obj(resolve(parse(two_band())), sample_rate_hz=sr)
+    (FIX / "advisor_two_band.ir.json").write_text(json.dumps(two_ir, indent=2) + "\n")
+
     traces = {}
     for path in sorted(FIX.glob("*.ir.json")):
         traces[path.name] = trace_protocol(json.loads(path.read_text()))
@@ -313,6 +318,12 @@ def _gen_advisor_fixtures() -> None:
     (FIX / "advisor_ap.ir.json").write_text(json.dumps(ap_ir, indent=2) + "\n")
     traces["advisor_ap.ir.json"] = trace_protocol(ap_ir)
     (FIX / "advisor_trace.json").write_text(json.dumps(traces, indent=1) + "\n")
+
+    # Design rates (advisor_parity.rs::design_sources_match_python): every
+    # protocol fixture plus the two-band one, whose guard echo has none.
+    designs = {path.name: design_sources(json.loads(path.read_text()))
+               for path in sorted(FIX.glob("*.ir.json"))}
+    (FIX / "advisor_design.json").write_text(json.dumps(designs, indent=1) + "\n")
     print(f"advisor: scenarios={len(scenarios)} written; traces={len(traces)} written")
 
 

@@ -377,3 +377,19 @@ def test_duplicate_autopilot_limiter_is_an_error():
         'emg = guard { max = 15%; say = "Muscle artifact." }',
         'theta = limiter { say = "a" }\n    theta = limiter { say = "b" }'))
     assert "'theta'" in msg and "twice" in msg
+
+
+# --- balance_margin (SPEC §4.12, §7.10.3 step 7) ----------------------------
+
+def test_balance_margin_resolves_as_a_fraction_and_is_off_by_default():
+    from tests._autopilot_fixtures import two_band
+    assert _ir(two_band()).autopilot.balance_margin == pytest.approx(0.10)
+    assert _ir(two_band(margin="")).autopilot.balance_margin is None
+    assert _ir(ap()).autopilot.balance_margin is None
+
+
+@pytest.mark.parametrize("value", ["10", "0%", "100%", "10 s"])
+def test_balance_margin_must_be_a_percent(value):
+    from tests._autopilot_fixtures import two_band
+    with pytest.raises(ResolveError, match="autopilot.balance_margin"):
+        _ir(two_band(margin=f"balance_margin = {value}"))

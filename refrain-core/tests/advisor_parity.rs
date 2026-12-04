@@ -5,7 +5,9 @@
 
 use std::path::PathBuf;
 
-use refrain_core::advisor::{trace_protocol, trace_to_json, Advisor, OwnedFacts};
+use refrain_core::advisor::{
+    design_sources, design_sources_to_json, trace_protocol, trace_to_json, Advisor, OwnedFacts,
+};
 use refrain_core::ir::Protocol;
 use serde_json::Value;
 
@@ -43,6 +45,16 @@ fn tracer_matches_python() {
     for (stem, expected) in want.as_object().unwrap() {
         let p: Protocol = serde_json::from_value(fixture(stem)).unwrap();
         same(&trace_to_json(&trace_protocol(&p)), expected, stem);
+    }
+}
+
+#[test]
+fn design_sources_match_python() {
+    let want = fixture("advisor_design.json");
+    assert!(want.as_object().unwrap().contains_key("advisor_two_band.ir.json"));
+    for (stem, expected) in want.as_object().unwrap() {
+        let p: Protocol = serde_json::from_value(fixture(stem)).unwrap();
+        same(&design_sources_to_json(&design_sources(&p)), expected, stem);
     }
 }
 

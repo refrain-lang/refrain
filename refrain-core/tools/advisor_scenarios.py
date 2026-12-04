@@ -5,7 +5,7 @@
 code, every event kind, both strategies' arithmetic and the compact-facts
 decoder's list forms."""
 
-from tests._autopilot_fixtures import AUTOPILOT_BLOCK, ap, plain
+from tests._autopilot_fixtures import AUTOPILOT_BLOCK, ap, plain, two_band
 
 REBASE = ('autopilot = rebaseline { fixes = "theta"; from = "t_env"; window = 10 s; '
           'percentile = 60; higher_is = "harder"; apply = "suggest"; '
@@ -30,6 +30,29 @@ EASY = feed(k=20)
 
 def op(kind, **kw):
     return [{"op": kind, **kw}]
+
+
+def bands(beta, alpha, g=100, *, k=20, phase=1, name="train1"):
+    """two_band() chunks: beta passes on the first beta% of the chunk, alpha on
+    the last alpha%, g_clear on the first g%."""
+    n = 256
+    cut = lambda x: int(n * x / 100)  # noqa: E731
+    checks = [[j < cut(beta) for j in range(n)], [j >= n - cut(alpha) for j in range(n)],
+              [j < cut(g) for j in range(n)]]
+    o = {"op": "feed", "n": n, "running": True, "phase_index": phase, "phase_name": name,
+         "output_muted": False, "clock_frozen": False, "bundle": None, "muted": False,
+         "inhibits": {}, "checks": checks, "events": 0, "derive_samples": {}}
+    return [o] * k
+
+
+def seeds(a_pct=None, b_pct=None):
+    out = []
+    if a_pct is not None:
+        out += op("note", control="a_pct", value=a_pct, source="manual")
+    if b_pct is not None:
+        out += op("note", control="b_pct", value=b_pct, source="manual")
+    return (out + op("note", control="b_uv", value=1.0, source="seed")
+            + op("note", control="a_uv", value=4.1, source="seed"))
 
 
 SCENARIOS = {
@@ -84,4 +107,35 @@ SCENARIOS = {
     # A fired reversal clears once a later full window is back in band.
     "reversal_clears": (ap(), {}, EASY + op("apply", id="adv-0001", by="practitioner")
                         + strict(hits=0) + feed(k=2) + strict(hits=0)),
+    # --- advisor v2: design rates, rebalance, hand-set protection ---------
+    # A slack band in range is tightened; reward then drops below range, so
+    # the other band is eased at once instead of the tightening being undone.
+    "rebalance_follow_up": (two_band(), {}, seeds() + bands(70, 85)
+                            + op("apply", id="adv-0001", by="autopilot") + bands(70, 72)
+                            + op("apply", id="adv-0002", by="autopilot") + bands(80, 68, k=40)),
+    # No other band is short, so the rebalance is reversed and latched for
+    # the phase; the next training phase may rebalance again.
+    "rebalance_reversal_latch": (two_band(), {}, seeds() + bands(70, 85)
+                                 + op("apply", id="adv-0001", by="autopilot") + bands(82, 60)
+                                 + op("apply", id="adv-0002", by="autopilot") + bands(70, 85, k=40)
+                                 + bands(70, 85, phase=3, name="train2")),
+    # Dismissing the follow-up offers the reversal; dismissing a rebalance latches.
+    "rebalance_dismissals": (two_band(), {}, seeds() + bands(70, 85)
+                             + op("apply", id="adv-0001", by="autopilot") + bands(70, 72)
+                             + op("dismiss", id="adv-0002") + op("dismiss", id="adv-0003")
+                             + bands(70, 85, k=60) + op("dismiss", id="adv-0004")
+                             + bands(70, 85, k=40)),
+    # Easing: furthest below its own design; a guard echo at 99% has no
+    # design and does not steal the pick; a knobless limiter still holds.
+    "design_easing": (two_band(margin=""), {}, seeds() + bands(72, 58) + bands(80, 60, g=99)
+                      + bands(100, 100, g=40) + op("note", control="a_uv", value=3.9, source="seed")
+                      + bands(72, 58)),
+    # A hand-set alpha line: undoing it is suggestion-only (autopilot refused),
+    # another band below its design is preferred, practitioner apply clears it.
+    "hand_set": (two_band(margin='tighten_first = ["alpha"]'), {}, seeds(a_pct=75, b_pct=28)
+                 + bands(70, 70, k=1) + op("note", control="a_uv", value=3.0, source="manual")
+                 + bands(73, 58, k=30) + op("apply", id="adv-0001", by="autopilot")
+                 + bands(70, 58) + bands(73, 58)
+                 + op("apply", id="adv-0003", by="practitioner") + bands(100, 75, k=40)),
 }
+

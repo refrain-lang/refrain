@@ -650,7 +650,7 @@ def _decimals(round_to: float | None) -> int:
 
 
 def _emit_autopilot(ap: IRAutopilot, ctx: _EmitCtx) -> dict:
-    return {
+    out = {
         "evidence": ap.evidence,
         "citation": list(ap.citations),
         "rationale": ap.rationale,
@@ -664,6 +664,13 @@ def _emit_autopilot(ap: IRAutopilot, ctx: _EmitCtx) -> dict:
         "guards": {g.inhibit: {"max": g.max_frac, "say": g.say} for g in ap.guards},
         "limiters": {lim.check: {"say": lim.say} for lim in ap.limiters},
     }
+    # Emitted only when declared, so every autopilot block written before the
+    # setting existed keeps a byte-identical object, `content_hash` and IR
+    # version. No version bump either way: an engine that drops the key simply
+    # never rebalances, which is the advice every earlier engine gave.
+    if ap.balance_margin is not None:
+        out["balance_margin"] = ap.balance_margin
+    return out
 
 
 def _emit_control_autopilot(p: IRControlAutopilot, ctx: _EmitCtx) -> dict:

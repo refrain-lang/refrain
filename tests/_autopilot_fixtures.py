@@ -94,3 +94,77 @@ def ap(**overrides: str) -> str:
 def plain(**overrides: str) -> str:
     """The pre-autopilot protocol (no names, no policies) with overrides."""
     return AP % (PLAIN | overrides)
+
+
+# Two trained bands, each a fixed line seeded from warm-up (SPEC §7.10.4 design
+# rates), plus a guard echo whose limit is seeded from a DIFFERENT stream (so it
+# has no design rate), as in `lowbeta_up_alpha_down_volume`. "beta" passes
+# above its line, "alpha" below it. 1 chunk = 256 samples = 1 s; watch 20 s,
+# between_moves 30 s, target 45-65%. Substitute with `%`: two_band(...).
+TWO_BAND = '''protocol "two_band" {
+  meta { version = "1.0.0"; evidence = "clinical"; description = "two-band autopilot demo" }
+  requires { sample_rate = ">= 256 Hz"; channels = ["Cz"] }
+  input "raw" { montage = passthrough() }
+  derive "b_env" { from = "raw"; pipeline = [ magnitude() ] }
+  derive "a_env" { from = "raw"; pipeline = [ magnitude() ] }
+  derive "g_env" { from = "raw"; pipeline = [ magnitude() ] }
+  derive "g_level" { formula = "g_env" / 3 }
+  threshold "b_t" { signal = "b_env"; type = absolute(value: b_uv); live_tunable = true }
+  threshold "a_t" { signal = "a_env"; type = absolute(value: a_uv); live_tunable = true }
+  threshold "g_t" { signal = "g_level"; type = absolute(value: g_uv) }
+  reward {
+    event = dwell(
+      condition: %(combine)s([
+        above("b_env", "b_t") as "beta",
+        below("a_env", "a_t") as "alpha",
+        below("g_level", "g_t") as "g_clear",
+      ]),
+      duration: 1000 ms
+    )
+  }
+  output { audio_chime = reward.event }
+  controls {
+    b_pct = percent { default = 20; range = (5, 95); live_tunable = true }
+    a_pct = percent { default = 60; range = (5, 95); live_tunable = true }
+    b_uv = voltage {
+      default = 2.0 uV; range = (0.1 uV, 20 uV); live_tunable = true
+      seed = percentile { from = "b_env"; window = 10 s; target_pct = b_pct }
+      %(b_ap)s
+    }
+    a_uv = voltage {
+      default = 4.0 uV; range = (0.1 uV, 20 uV); live_tunable = true
+      seed = percentile { from = "a_env"; window = 10 s; target_pct = a_pct }
+      %(a_ap)s
+    }
+    g_uv = voltage {
+      default = 2.0 uV; range = (0.1 uV, 20 uV); live_tunable = true
+      seed = percentile { from = "g_env"; window = 10 s; target_pct = 50 }
+    }
+  }
+  autopilot {
+    evidence      = "exploratory"
+    citation      = "Test policy"
+    rationale     = "Test rationale"
+    reward_target = (45%%, 65%%)
+    watch         = 20 s
+    between_moves = 30 s
+    %(margin)s
+  }
+  session { phases = [
+    phase { name = "warmup"; duration = 10 s;  output_muted = true },
+    phase { name = "train1"; duration = 300 s },
+    phase { name = "rest";   duration = 10 s;  output_muted = true },
+    phase { name = "train2"; duration = 300 s },
+  ] }
+}'''
+
+B_AP = ('autopilot = proportional_step { fixes = "beta"; step = 10%; higher_is = "harder"; '
+        'apply = "auto"; round_to = 0.1 uV; say = "Beta line" }')
+A_AP = ('autopilot = proportional_step { fixes = "alpha"; step = 10%; higher_is = "easier"; '
+        'apply = "auto"; round_to = 0.1 uV; say = "Alpha line" }')
+
+
+def two_band(**overrides) -> str:
+    vals = {"combine": "all_of", "b_ap": B_AP, "a_ap": A_AP, "margin": "balance_margin = 10%"}
+    vals.update(overrides)
+    return TWO_BAND % vals

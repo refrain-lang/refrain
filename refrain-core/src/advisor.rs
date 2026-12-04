@@ -136,6 +136,82 @@ pub fn trace_check(check: &Expr, p: &Protocol) -> Option<(String, &'static str)>
     Some((cand, base))
 }
 
+/// Where one check's design pass rate comes from (`design_source` in
+/// advisor_trace.py, SPEC §7.10.4).
+#[derive(Clone, Debug)]
+pub struct DesignSource {
+    pub control: String,
+    pub above: bool,
+    pub pct: Option<f64>,
+    pub pct_control: Option<String>,
+}
+
+pub fn design_source(check: &Expr, p: &Protocol) -> Option<DesignSource> {
+    let (knob, _) = trace_check(check, p)?;
+    let Expr::Call { callee, args, .. } = check else { return None };
+    let Some(Expr::StreamRef { target: sig, .. }) = arg(args, "signal", 0) else { return None };
+    match arg(args, "threshold", 1)? {
+        Expr::ThresholdRef { target, .. } => {
+            let th = p.thresholds.get(bare(target))?;
+            match &th.threshold_call {
+                Expr::Call { callee: tc, .. } if tc == "absolute" => {}
+                _ => return None,
+            }
+        }
+        Expr::ControlRef { .. } => {}
+        _ => return None,
+    }
+    let seed = p.controls.get(&knob)?.seed.as_ref()?;
+    if seed.statistic != "percentile" || seed.scale != 1.0 || &seed.from != sig {
+        return None;
+    }
+    let (pct, pct_control) = match &seed.target_pct {
+        Expr::Number { value, .. } => (Some(*value), None),
+        Expr::ControlRef { target, .. } => (None, Some(bare(target).to_string())),
+        _ => return None,
+    };
+    Some(DesignSource { control: knob, above: callee == "above", pct, pct_control })
+}
+
+pub fn design_sources(p: &Protocol) -> BTreeMap<String, Vec<Option<DesignSource>>> {
+    let mut rewards: Vec<(String, &Reward)> = Vec::new();
+    if let Some(r) = p.reward.as_ref() {
+        rewards.push((String::new(), r));
+    }
+    for (k, r) in p.reward_bundles.iter() {
+        rewards.push((k.clone(), r));
+    }
+    let mut out = BTreeMap::new();
+    for (key, r) in rewards {
+        let (checks, combine) = reward_checks(r.event.as_ref());
+        if checks.is_empty() {
+            continue;
+        }
+        let list = checks
+            .iter()
+            .map(|c| if combine == "all" { design_source(c, p) } else { None })
+            .collect();
+        out.insert(key, list);
+    }
+    out
+}
+
+pub fn design_sources_to_json(d: &BTreeMap<String, Vec<Option<DesignSource>>>) -> Value {
+    let mut out = Map::new();
+    for (k, list) in d {
+        let items: Vec<Value> = list
+            .iter()
+            .map(|x| match x {
+                Some(x) => json!({"control": x.control, "above": x.above, "pct": x.pct,
+                                  "pct_control": x.pct_control}),
+                None => Value::Null,
+            })
+            .collect();
+        out.insert(k.clone(), Value::Array(items));
+    }
+    Value::Object(out)
+}
+
 pub struct TraceCheck {
     pub name: Option<String>,
     pub knob: Option<String>,
@@ -212,7 +288,7 @@ pub fn trace_to_json(t: &Trace) -> Value {
 
 // ============================================================ helpers
 
-pub const ADVISOR_VERSION: &str = "1";
+pub const ADVISOR_VERSION: &str = "2";
 const DEFAULT_TARGET: (f64, f64) = (0.50, 0.75);
 const DEFAULT_WATCH_S: f64 = 120.0;
 const DEFAULT_BETWEEN_S: f64 = 180.0;
@@ -412,9 +488,11 @@ struct Config {
     guards: BTreeMap<String, (f64, Option<String>)>,
     limiters: BTreeMap<String, String>,
     tighten_first: Vec<String>,
+    balance_margin: Option<f64>,
     knobs: BTreeMap<String, KnobPolicy>,
     knob_for_check: BTreeMap<String, String>,
     bundles: BTreeMap<String, BundleInfo>,
+    designs: BTreeMap<String, Vec<Option<DesignSource>>>,
     relevant: BTreeSet<String>,
     inhibit_controls: BTreeSet<String>,
     labels: BTreeMap<String, String>,
@@ -522,9 +600,11 @@ fn build_config(p: &Protocol, sr: f64) -> Config {
         guards,
         limiters: ap.map(|a| a.limiters.iter().map(|(k, v)| (k.clone(), v.say.clone())).collect()).unwrap_or_default(),
         tighten_first: ap.map(|a| a.tighten_first.clone()).unwrap_or_default(),
+        balance_margin: ap.and_then(|a| a.balance_margin),
         knobs,
         knob_for_check,
         bundles,
+        designs: design_sources(p),
         relevant,
         inhibit_controls: tr.inhibit_controls.iter().cloned().collect(),
         labels,
@@ -563,6 +643,8 @@ struct Reversal {
     direction: String,
     checked: bool,
     fire: bool,
+    rebalance: bool,
+    follow: Option<String>,
 }
 
 type Decision = (Value, Option<String>);
@@ -581,6 +663,12 @@ pub struct Advisor {
     last_move_at: Option<u64>,
     dismissed: BTreeMap<(String, String), u64>,
     reversal: Option<Reversal>,
+    /// Seeded knob -> its seed's percentile / 100.
+    design: BTreeMap<String, f64>,
+    /// Controls not to rebalance for the rest of this phase.
+    no_rebalance: BTreeSet<String>,
+    /// Control -> the direction that would undo a manual change.
+    hand_set: BTreeMap<String, String>,
     counter: u64,
     standing: Option<(String, String)>,
     events: Vec<Value>,
@@ -615,6 +703,9 @@ impl Advisor {
             last_move_at: None,
             dismissed: BTreeMap::new(),
             reversal: None,
+            design: BTreeMap::new(),
+            no_rebalance: BTreeSet::new(),
+            hand_set: BTreeMap::new(),
             counter: 0,
             standing: None,
             events: Vec::new(),
@@ -652,6 +743,8 @@ impl Advisor {
             self.last_phase_index = Some(f.phase_index);
             if phase_ok {
                 self.reset();
+                self.no_rebalance.clear();
+                self.hand_set.clear();
             }
         }
         self.in_training = f.running && phase_ok && !f.output_muted && !f.clock_frozen;
@@ -684,7 +777,16 @@ impl Advisor {
             ("id", json!(advice_id)), ("control", json!(control)),
             ("from", json!(frm.map(r6))), ("to", json!(to)), ("by", json!(by)),
         ]);
+        if by == "practitioner" {
+            self.hand_set.remove(&control);
+        }
+        if ctl["direction"] == "easier" {
+            self.no_rebalance.insert(control.clone());
+        }
         if res["reason"] == "reversal" {
+            if self.reversal.as_ref().is_some_and(|r| r.rebalance) {
+                self.no_rebalance.insert(control.clone());
+            }
             self.reversal = None;
         } else {
             self.reversal = Some(Reversal {
@@ -693,6 +795,8 @@ impl Advisor {
                 direction: ctl["direction"].as_str().unwrap().to_string(),
                 checked: false,
                 fire: false,
+                rebalance: res["reason"] == "rebalance",
+                follow: None,
             });
         }
         self.last_move_at = Some(self.now);
@@ -714,6 +818,12 @@ impl Advisor {
         self.dismissed.insert((name.clone(), direction), self.now + between);
         if res["reason"] == "reversal" {
             self.reversal = None;
+        } else if res["reason"] == "rebalance" {
+            self.no_rebalance.insert(name.clone());
+        } else if let Some(r) = self.reversal.as_mut() {
+            if r.follow.as_deref() == Some(name.as_str()) {
+                r.follow = None; // not that band: offer the plain reversal instead
+            }
         }
         let ev = self.emit("dismissed", vec![("id", json!(advice_id)), ("control", json!(name))]);
         self.standing = None;
@@ -726,6 +836,11 @@ impl Advisor {
     pub fn note_control(&mut self, control: &str, value: f64, source: &str) -> Result<(), String> {
         if source != "manual" && source != "seed" {
             return Err(format!("source must be 'manual' or 'seed', got '{source}'"));
+        }
+        if source == "seed" {
+            self.capture_design(control);
+            self.no_rebalance.remove(control);
+            self.hand_set.remove(control);
         }
         let frm = self.values.get(control).copied();
         if frm.is_some_and(|old| (value - old).abs() <= 1e-12) {
@@ -744,6 +859,12 @@ impl Advisor {
             }
             if self.reversal.as_ref().is_some_and(|r| r.control == control) {
                 self.reversal = None;
+            }
+            self.no_rebalance.remove(control);
+            if let (Some(p), Some(old)) = (self.cfg.knobs.get(control), frm) {
+                let flip = if p.higher_is == "easier" { "harder" } else { "easier" };
+                let undo = if value < old { p.higher_is.clone() } else { flip.to_string() };
+                self.hand_set.insert(control.to_string(), undo);
             }
             self.last_move_at = Some(self.now);
         }
@@ -783,6 +904,7 @@ impl Advisor {
             "between_moves_s": r6(c.between as f64 / self.sr),
             "equipment_settle_s": r6(c.settle as f64 / self.sr),
             "tighten_first": c.tighten_first,
+            "balance_margin": c.balance_margin.map(r6),
             "guards": guards,
             "limiters": c.limiters,
             "controls": controls,
@@ -993,10 +1115,13 @@ impl Advisor {
         };
         let (lo, hi) = self.cfg.target;
         let head = format!("Reward met {}% of clean time (target {}-{}%).", pct(rate), pct(lo), pct(hi));
-        if let Some(rev) = self.reversal_step(rate, &evd) {
+        if let Some(rev) = self.reversal_step(&ev, &evd, &head) {
             return rev;
         }
         if lo <= rate && rate <= hi {
+            if let Some(reb) = self.rebalance(&ev, &evd, &head) {
+                return reb;
+            }
             return (self.result("hold", "on_track", format!("On track. {head}"), "observation",
                                 null.clone(), null, evd, None), None);
         }
@@ -1004,9 +1129,11 @@ impl Advisor {
         self.outside_band(&ev, evd, need, &head)
     }
 
-    fn reversal_step(&mut self, rate: f64, evd: &Value) -> Option<Decision> {
+    fn reversal_step(&mut self, ev: &Evidence, evd: &Value, head: &str) -> Option<Decision> {
+        let rate = ev.reward_rate.unwrap();
         let (lo, hi) = self.cfg.target;
-        let r = self.reversal.as_mut()?;
+        self.reversal.as_ref()?;
+        let r = self.reversal.as_mut().unwrap();
         if !r.checked {
             r.checked = true;
             let worse = (r.direction == "harder" && rate < lo) || (r.direction == "easier" && rate > hi);
@@ -1015,7 +1142,13 @@ impl Advisor {
                 return None;
             }
             r.fire = true;
+            if r.rebalance {
+                let tightened = r.control.clone();
+                let follow = self.follow_up(ev, &tightened);
+                self.reversal.as_mut().unwrap().follow = follow;
+            }
         }
+        let r = self.reversal.as_ref().unwrap();
         if !r.fire {
             return None;
         }
@@ -1023,6 +1156,18 @@ impl Advisor {
             self.reversal = None; // a later window is back in band: drop it
             return None;
         }
+        if let Some(follow) = r.follow.clone() {
+            // The rebalance tightened a slack band and took reward below range:
+            // ease the band furthest below its design instead of undoing it.
+            let p = &self.cfg.knobs[&follow];
+            if let Some(proposed) = self.propose(p, "easier") {
+                let idx = (0..ev.check_rates.len())
+                    .position(|i| self.check_control(i).as_deref() == Some(p.control.as_str()))
+                    .unwrap();
+                return Some(self.adjust(ev, evd, head, idx, p, proposed, "easier"));
+            }
+        }
+        let r = self.reversal.as_ref().unwrap();
         let (control, from, direction) = (r.control.clone(), r.from, r.direction.clone());
         let p = &self.cfg.knobs[&control];
         let cur = self.values[&control];
@@ -1041,6 +1186,123 @@ impl Advisor {
         Some((res, Some(format!("adjust|reversal|{control}|{back}|{key_val:?}"))))
     }
 
+    // ---- design rates (SPEC §7.10.4) ----
+
+    /// A seed just wrote `control`: remember the percentile it measured at,
+    /// which is the pass rate its line was designed for.
+    fn capture_design(&mut self, control: &str) {
+        let mut found: Option<Option<f64>> = None;
+        'outer: for checks in self.cfg.designs.values() {
+            for d in checks.iter().flatten() {
+                if d.control != control {
+                    continue;
+                }
+                found = Some(match (&d.pct, &d.pct_control) {
+                    (Some(v), _) => Some(*v),
+                    (None, Some(c)) => self.values.get(c).copied(),
+                    (None, None) => None,
+                });
+                break 'outer;
+            }
+        }
+        if let Some(Some(v)) = found {
+            self.design.insert(control.to_string(), v / 100.0);
+        }
+    }
+
+    fn design_rate(&self, i: usize) -> Option<f64> {
+        let d = self.cfg.designs.get(&self.bundle_key)?.get(i)?.as_ref()?;
+        let frac = *self.design.get(&d.control)?;
+        Some(if d.above { 1.0 - frac } else { frac })
+    }
+
+    fn check_control(&self, i: usize) -> Option<String> {
+        let name = self.bundle().unwrap().checks[i].name.as_ref()?;
+        self.cfg.knob_for_check.get(name).cloned()
+    }
+
+    /// Moving `control` toward `need` would undo the practitioner's own change.
+    fn protected(&self, control: &str, need: &str) -> bool {
+        self.hand_set.get(control).is_some_and(|d| d == need)
+    }
+
+    fn follow_up(&self, ev: &Evidence, tightened: &str) -> Option<String> {
+        let idx = self.pick_check(ev, "easier");
+        let control = self.check_control(idx)?;
+        if control == tightened
+            || self.protected(&control, "easier")
+            || self.propose(&self.cfg.knobs[&control], "easier").is_none()
+        {
+            return None;
+        }
+        if let Some(d) = self.dismissed.get(&(control.clone(), "easier".to_string())) {
+            if self.now < *d {
+                return None;
+            }
+        }
+        Some(control)
+    }
+
+    /// Step 7: reward is in range, but a band passes so far above its design
+    /// rate that it is hardly being trained. Tighten it by one step.
+    fn rebalance(&self, ev: &Evidence, evd: &Value, head: &str) -> Option<Decision> {
+        let margin = self.cfg.balance_margin?;
+        let b = self.bundle()?;
+        if b.combine != "all" {
+            return None;
+        }
+        let rates = &ev.check_rates;
+        let mut designed: Vec<(usize, f64, String)> = Vec::new();
+        for i in 0..b.checks.len() {
+            let d = self.design_rate(i);
+            let control = self.check_control(i);
+            if let (Some(d), Some(control)) = (d, control) {
+                if control == self.cfg.designs[&self.bundle_key][i].as_ref().unwrap().control {
+                    designed.push((i, d, control));
+                }
+            }
+        }
+        if designed.len() < 2 {
+            return None;
+        }
+        let mut best: Option<(usize, f64, String)> = None;
+        for (i, d, control) in designed {
+            if rates[i] <= d + margin {
+                continue;
+            }
+            if self.no_rebalance.contains(&control) || self.protected(&control, "harder") {
+                continue;
+            }
+            if self.propose(&self.cfg.knobs[&control], "harder").is_none() {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(bi, bd, _)| rates[i] - d > rates[*bi] - bd) {
+                best = Some((i, d, control));
+            }
+        }
+        let (i, d, control) = best?;
+        let p = &self.cfg.knobs[&control];
+        if let Some(eligible) = self.eligible_at(p, "harder") {
+            if self.now < eligible {
+                return None;
+            }
+        }
+        let cur = self.values[&p.control];
+        let proposed = self.propose(p, "harder").unwrap();
+        let label = self.check_label(i);
+        let verb = if proposed > cur { "Raise" } else { "Lower" };
+        let msg = format!(
+            "{head} {label} is met {}% of clean time, above its design rate of {}%, so it is \
+             hardly being trained. {verb} {} {} -> {}.",
+            pct(rates[i]), pct(d), p.label, fmt_value(cur, p.decimals, &p.units),
+            fmt_value(proposed, p.decimals, &p.units));
+        let limiter = json!({"check": label, "pass_rate": r6(rates[i]), "design_rate": r6(d)});
+        let ctl = self.control_dict(p, cur, Some(proposed), "harder");
+        let key_val = proposed + 0.0;
+        Some((self.result("adjust", "rebalance", msg, "policy", limiter, ctl, evd.clone(), Some(self.now)),
+              Some(format!("adjust|rebalance|{}|harder|{key_val:?}", p.control))))
+    }
+
     fn pick_check(&self, ev: &Evidence, need: &str) -> usize {
         let rates = &ev.check_rates;
         if need == "easier" {
@@ -1050,13 +1312,45 @@ impl Advisor {
                     best = i;
                 }
             }
-            return best;
+            if self.design_rate(best).is_none() {
+                return best; // a limiter with no design rate: v1's choice
+            }
+            let mut short: Option<f64> = None;
+            for (i, r) in rates.iter().enumerate() {
+                if let Some(d) = self.design_rate(i) {
+                    if short.is_none_or(|s| d - r > s) {
+                        best = i;
+                        short = Some(d - r);
+                    }
+                }
+            }
+            let Some(control) = self.check_control(best) else { return best };
+            if !self.protected(&control, "easier") {
+                return best;
+            }
+            // That band was set by hand: ease another only if it is below its own design.
+            let mut alt: Option<(usize, f64)> = None;
+            for (i, r) in rates.iter().enumerate() {
+                let Some(d) = self.design_rate(i) else { continue };
+                let Some(c) = self.check_control(i) else { continue };
+                if i == best || *r >= d || self.protected(&c, "easier")
+                    || self.propose(&self.cfg.knobs[&c], "easier").is_none()
+                {
+                    continue;
+                }
+                if alt.is_none_or(|(_, s)| d - r > s) {
+                    alt = Some((i, d - r));
+                }
+            }
+            return alt.map_or(best, |(i, _)| i);
         }
         let names: Vec<Option<String>> = self.bundle().unwrap().checks.iter().map(|c| c.name.clone()).collect();
         for name in &self.cfg.tighten_first {
             if let Some(idx) = names.iter().position(|n| n.as_deref() == Some(name.as_str())) {
                 if let Some(control) = self.cfg.knob_for_check.get(name) {
-                    if self.propose(&self.cfg.knobs[control], "harder").is_some() {
+                    if !self.protected(control, "harder")
+                        && self.propose(&self.cfg.knobs[control], "harder").is_some()
+                    {
                         return idx;
                     }
                 }
@@ -1102,7 +1396,8 @@ impl Advisor {
         json!({
             "name": p.control, "label": p.label, "units": p.units, "round_to": p.round_to,
             "current": r6(cur), "proposed": proposed, "direction": need, "strategy": p.strategy,
-            "auto_allowed": p.apply == "auto" && p.strategy != "rebaseline",
+            "auto_allowed": p.apply == "auto" && p.strategy != "rebaseline"
+                && !self.protected(&p.control, need),
         })
     }
 
@@ -1120,7 +1415,7 @@ impl Advisor {
         let idx = self.pick_check(ev, need);
         let info = &self.bundle().unwrap().checks[idx];
         let label = self.check_label(idx);
-        let limiter = json!({"check": label, "pass_rate": r6(ev.check_rates[idx])});
+        let limiter = self.limiter(ev, idx);
         let control = info.name.as_ref().and_then(|n| self.cfg.knob_for_check.get(n));
         let p = control.and_then(|c| self.cfg.knobs.get(c));
         let Some(p) = p else {
@@ -1157,15 +1452,33 @@ impl Advisor {
                 return (self.result("hold", "cooldown", msg, "policy", limiter, ctl, evd, Some(eligible)), None);
             }
         }
+        self.adjust(ev, &evd, head, idx, p, proposed, need)
+    }
+
+    fn limiter(&self, ev: &Evidence, idx: usize) -> Value {
+        json!({"check": self.check_label(idx), "pass_rate": r6(ev.check_rates[idx]),
+               "design_rate": self.design_rate(idx).map(r6)})
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn adjust(&self, ev: &Evidence, evd: &Value, head: &str, idx: usize, p: &KnobPolicy,
+              proposed: f64, need: &str) -> Decision {
+        let cur = self.values[&p.control];
         let verb = if proposed > cur { "Raise" } else { "Lower" };
         let reason = if need == "easier" { "too_strict" } else { "too_easy" };
-        let msg = format!("{head} The limiter is {label}. {verb} {} {} -> {}.", p.label,
-                          fmt_value(cur, p.decimals, &p.units), fmt_value(proposed, p.decimals, &p.units));
+        let mut msg = format!("{head} The limiter is {}. {verb} {} {} -> {}.", self.check_label(idx),
+                              p.label, fmt_value(cur, p.decimals, &p.units),
+                              fmt_value(proposed, p.decimals, &p.units));
+        if self.protected(&p.control, need) {
+            msg.push_str(&format!(" {} was set by hand, so this is a suggestion only.", p.label));
+        }
         // See the same normalisation in `reversal_step`: avoid -0.0 changing
         // the standing suggestion's identity.
         let key_val = proposed + 0.0;
         let key = format!("adjust|{reason}|{}|{need}|{key_val:?}", p.control);
-        (self.result("adjust", reason, msg, "policy", limiter, ctl, evd, Some(self.now)), Some(key))
+        let ctl = self.control_dict(p, cur, Some(proposed), need);
+        (self.result("adjust", reason, msg, "policy", self.limiter(ev, idx), ctl, evd.clone(), Some(self.now)),
+         Some(key))
     }
 
     fn hint(&self, info: &CheckInfo, need: &str, head: &str, label: &str, limiter: &Value,

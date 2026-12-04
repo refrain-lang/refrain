@@ -166,12 +166,12 @@ def test_too_strict_lowers_the_crossover_target():
     assert (a["state"], a["reason"], a["level"], a["id"]) == ("adjust", "too_strict", "policy", "adv-0001")
     assert a["message"] == ("Reward met 5% of clean time (target 10-35%). "
                             "The limiter is crossover. Lower Crossover target 0.60 -> 0.55.")
-    assert a["limiter"] == {"check": "crossover", "pass_rate": 0.05}
+    assert a["limiter"] == {"check": "crossover", "pass_rate": 0.05, "design_rate": None}
     c = a["control"]
     assert (c["name"], c["current"], c["proposed"], c["direction"], c["auto_allowed"]) == (
         "xover", 0.6, 0.55, "easier", True)
     assert a["eligible_at_s"] == a["t_s"] == 20.0
-    assert adv.drain_events() == [{"advisor_version": "1", "t_s": 20.0, "kind": "suggested",
+    assert adv.drain_events() == [{"advisor_version": "2", "t_s": 20.0, "kind": "suggested",
                                    "id": "adv-0001", "reason": "too_strict", "control": "xover",
                                    "from": 0.6, "to": 0.55}]
 
@@ -304,7 +304,7 @@ def test_apply_then_cooldown_then_next_step():
     a = run(adv, strict())
     control, value, ev = adv.apply(a["id"], "autopilot")
     assert (control, value) == ("xover", 0.55)
-    assert ev == {"advisor_version": "1", "t_s": 20.0, "kind": "applied", "id": "adv-0001",
+    assert ev == {"advisor_version": "2", "t_s": 20.0, "kind": "applied", "id": "adv-0001",
                   "control": "xover", "from": 0.6, "to": 0.55, "by": "autopilot"}
     assert adv.advice()["reason"] == "collecting"
     a = run(adv, strict())

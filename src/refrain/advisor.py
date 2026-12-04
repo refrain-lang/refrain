@@ -19,9 +19,9 @@ from typing import Any
 
 import numpy as np
 
-from .advisor_trace import trace_protocol
+from .advisor_trace import design_sources, trace_protocol
 
-ADVISOR_VERSION = "1"
+ADVISOR_VERSION = "2"
 DEFAULT_TARGET = (0.50, 0.75)
 DEFAULT_WATCH_S = 120.0
 DEFAULT_BETWEEN_S = 180.0
@@ -160,6 +160,15 @@ class CheckInfo:
 
 
 @dataclass(frozen=True)
+class DesignSource:
+    """Where one check's design pass rate comes from (advisor_trace.design_source)."""
+    control: str
+    above: bool
+    pct: float | None
+    pct_control: str | None
+
+
+@dataclass(frozen=True)
 class BundleInfo:
     combine: str
     checks: tuple[CheckInfo, ...]
@@ -175,9 +184,11 @@ class Config:
     guards: dict[str, tuple[float, str | None]]
     limiters: dict[str, str]
     tighten_first: tuple[str, ...]
+    balance_margin: float | None
     knobs: dict[str, KnobPolicy]
     knob_for_check: dict[str, str]
     bundles: dict[str, BundleInfo]
+    designs: dict[str, tuple[DesignSource | None, ...]]
     relevant: frozenset[str]
     inhibit_controls: frozenset[str]
     labels: dict[str, str]
@@ -240,6 +251,11 @@ def build_config(ir: dict, sr: float) -> Config:
         )
         for key, b in tr["bundles"].items()
     }
+    designs = {
+        key: tuple(DesignSource(d["control"], d["above"], d["pct"], d["pct_control"])
+                   if d is not None else None for d in checks)
+        for key, checks in design_sources(ir).items()
+    }
     provenance = None
     if ir.get("autopilot"):
         provenance = {"evidence": ap["evidence"], "citation": list(ap["citation"]),
@@ -253,9 +269,12 @@ def build_config(ir: dict, sr: float) -> Config:
         guards=guards,
         limiters={k: v["say"] for k, v in (ap.get("limiters") or {}).items()},
         tighten_first=tuple(ap.get("tighten_first") or ()),
+        balance_margin=(float(ap["balance_margin"]) if ap.get("balance_margin") is not None
+                        else None),
         knobs=knobs,
         knob_for_check={p.fixes: name for name, p in knobs.items()},
         bundles=bundles,
+        designs=designs,
         relevant=frozenset(tr["check_controls"]) | frozenset(tr["inhibit_controls"]),
         inhibit_controls=frozenset(tr["inhibit_controls"]),
         labels=labels, units=units, defaults=defaults, provenance=provenance,
@@ -306,6 +325,9 @@ class Advisor:
         self.last_move_at: int | None = None
         self.dismissed: dict[tuple[str, str], int] = {}
         self.reversal: dict[str, Any] | None = None
+        self.design: dict[str, float] = {}          # seeded knob -> its seed's percentile / 100
+        self.no_rebalance: set[str] = set()         # controls not to rebalance this phase
+        self.hand_set: dict[str, str] = {}          # control -> the direction that undoes a manual change
         self.counter = 0
         self.standing: tuple[tuple, str] | None = None
         self.events: list[dict] = []
@@ -331,6 +353,8 @@ class Advisor:
             self.last_phase_index = f.phase_index
             if phase_ok:
                 self._reset()
+                self.no_rebalance.clear()
+                self.hand_set.clear()
         self.in_training = bool(f.running and phase_ok and not f.output_muted
                                 and not f.clock_frozen)
         self.bundle_key = f.bundle or ""
@@ -354,11 +378,18 @@ class Advisor:
         self.values[control] = to
         ev = self._emit("applied", id=advice_id, control=control,
                         **{"from": r6(frm) if frm is not None else None, "to": to}, by=by)
+        if by == "practitioner":
+            self.hand_set.pop(control, None)
+        if ctl["direction"] == "easier":
+            self.no_rebalance.add(control)
         if res["reason"] == "reversal":
+            if self.reversal is not None and self.reversal["rebalance"]:
+                self.no_rebalance.add(control)
             self.reversal = None
         else:
             self.reversal = {"control": control, "from": frm, "direction": ctl["direction"],
-                             "checked": False, "fire": False}
+                             "checked": False, "fire": False,
+                             "rebalance": res["reason"] == "rebalance", "follow": None}
         self.last_move_at = self.now
         self.standing = None
         self._reset()
@@ -375,6 +406,10 @@ class Advisor:
         self.dismissed[(ctl["name"], ctl["direction"])] = self.now + between
         if res["reason"] == "reversal":
             self.reversal = None
+        elif res["reason"] == "rebalance":
+            self.no_rebalance.add(ctl["name"])
+        elif self.reversal is not None and self.reversal["follow"] == ctl["name"]:
+            self.reversal["follow"] = None  # not that band: offer the plain reversal instead
         ev = self._emit("dismissed", id=advice_id, control=ctl["name"])
         self.standing = None
         self._evaluate()
@@ -383,6 +418,10 @@ class Advisor:
     def note_control(self, control: str, value: float, source: str) -> None:
         if source not in ("manual", "seed"):
             raise ValueError(f"source must be 'manual' or 'seed', got {source!r}")
+        if source == "seed":
+            self._capture_design(control)
+            self.no_rebalance.discard(control)
+            self.hand_set.pop(control, None)
         frm = self.values.get(control)
         if frm is not None and abs(float(value) - frm) <= 1e-12:
             return  # no-op write: no event, no restart, no cooldown
@@ -397,6 +436,11 @@ class Advisor:
                 self.standing = None
             if self.reversal is not None and self.reversal["control"] == control:
                 self.reversal = None
+            self.no_rebalance.discard(control)
+            p = self.cfg.knobs.get(control)
+            if p is not None and frm is not None:
+                flip = "harder" if p.higher_is == "easier" else "easier"
+                self.hand_set[control] = p.higher_is if float(value) < frm else flip
             self.last_move_at = self.now
         self._reset()
         self._evaluate()
@@ -418,6 +462,7 @@ class Advisor:
             "between_moves_s": r6(c.between / self.sr),
             "equipment_settle_s": r6(c.settle / self.sr),
             "tighten_first": list(c.tighten_first),
+            "balance_margin": r6(c.balance_margin) if c.balance_margin is not None else None,
             "guards": {g: {"max": r6(m), "say": s} for g, (m, s) in c.guards.items()},
             "limiters": dict(c.limiters),
             "controls": {
@@ -572,17 +617,21 @@ class Advisor:
         rate = ev.reward_rate
         lo, hi = self.cfg.target
         head = f"Reward met {pct(rate)}% of clean time (target {pct(lo)}-{pct(hi)}%)."
-        rev = self._reversal_step(rate, evd)
+        rev = self._reversal_step(ev, evd, head)
         if rev is not None:
             return rev
         if lo <= rate <= hi:
+            reb = self._rebalance(ev, evd, head)
+            if reb is not None:
+                return reb
             return self._result("hold", "on_track", f"On track. {head}", evidence=evd), None
         return self._outside_band(ev, evd, "easier" if rate < lo else "harder", head)
 
-    def _reversal_step(self, rate: float, evd: dict) -> tuple[dict, tuple] | None:
+    def _reversal_step(self, ev: _Evidence, evd: dict, head: str) -> tuple[dict, tuple] | None:
         r = self.reversal
         if r is None:
             return None
+        rate = ev.reward_rate
         lo, hi = self.cfg.target
         if not r["checked"]:
             r["checked"] = True
@@ -592,11 +641,21 @@ class Advisor:
                 self.reversal = None
                 return None
             r["fire"] = True
+            if r["rebalance"]:
+                r["follow"] = self._follow_up(ev, r["control"])
         if not r["fire"]:
             return None
         if lo <= rate <= hi:
             self.reversal = None  # a later window is back in band: drop it
             return None
+        if r["follow"] is not None:
+            # The rebalance tightened a slack band and took reward below range:
+            # ease the band furthest below its design instead of undoing it.
+            p = self.cfg.knobs[r["follow"]]
+            proposed = self._propose(p, "easier")
+            if proposed is not None:
+                idx = [self._check_control(i) for i in range(len(ev.check_rates))].index(p.control)
+                return self._adjust(ev, evd, head, idx, p, proposed, "easier")
         p = self.cfg.knobs[r["control"]]
         cur = self.values[p.control]
         back = "easier" if r["direction"] == "harder" else "harder"
@@ -609,6 +668,93 @@ class Advisor:
                              eligible_at=self.now),
                 ("adjust", "reversal", p.control, back, prev))
 
+    # ---- design rates (SPEC §7.10.4) ----
+
+    def _capture_design(self, control: str) -> None:
+        """A seed just wrote `control`: remember the percentile it measured at,
+        which is the pass rate its line was designed for."""
+        for checks in self.cfg.designs.values():
+            for d in checks:
+                if d is None or d.control != control:
+                    continue
+                pct_v = d.pct if d.pct is not None else self.values.get(d.pct_control)
+                if pct_v is not None:
+                    self.design[control] = pct_v / 100.0
+                return
+
+    def _design(self, i: int) -> float | None:
+        checks = self.cfg.designs.get(self.bundle_key) or ()
+        d = checks[i] if i < len(checks) else None
+        if d is None or d.control not in self.design:
+            return None
+        frac = self.design[d.control]
+        return 1.0 - frac if d.above else frac
+
+    def _check_control(self, i: int) -> str | None:
+        name = self._bundle().checks[i].name
+        return self.cfg.knob_for_check.get(name) if name is not None else None
+
+    def _protected(self, control: str, need: str) -> bool:
+        """Moving `control` toward `need` would undo the practitioner's own change."""
+        return self.hand_set.get(control) == need
+
+    def _follow_up(self, ev: _Evidence, tightened: str) -> str | None:
+        idx = self._pick_check(ev, "easier")
+        control = self._check_control(idx)
+        if (control is None or control == tightened or self._protected(control, "easier")
+                or self._propose(self.cfg.knobs[control], "easier") is None):
+            return None
+        d = self.dismissed.get((control, "easier"))
+        if d is not None and self.now < d:
+            return None
+        return control
+
+    def _rebalance(self, ev: _Evidence, evd: dict, head: str) -> tuple[dict, tuple] | None:
+        """Step 7: reward is in range, but a band passes so far above its design
+        rate that it is hardly being trained. Tighten it by one step."""
+        margin = self.cfg.balance_margin
+        b = self._bundle()
+        if margin is None or b is None or b.combine != "all":
+            return None
+        rates = ev.check_rates
+        designed = []
+        for i in range(len(b.checks)):
+            d = self._design(i)
+            control = self._check_control(i)
+            if d is not None and control is not None and control == self.cfg.designs[self.bundle_key][i].control:
+                designed.append((i, d, control))
+        if len(designed) < 2:
+            return None
+        best = None
+        for i, d, control in designed:
+            if not rates[i] > d + margin:
+                continue
+            if control in self.no_rebalance or self._protected(control, "harder"):
+                continue
+            if self._propose(self.cfg.knobs[control], "harder") is None:
+                continue
+            if best is None or rates[i] - d > rates[best[0]] - best[1]:
+                best = (i, d, control)
+        if best is None:
+            return None
+        i, d, control = best
+        p = self.cfg.knobs[control]
+        eligible = self._eligible_at(p, "harder")
+        if eligible is not None and self.now < eligible:
+            return None
+        cur = self.values[p.control]
+        proposed = self._propose(p, "harder")
+        label = self._check_label(i)
+        verb = "Raise" if proposed > cur else "Lower"
+        msg = (f"{head} {label} is met {pct(rates[i])}% of clean time, above its design rate of "
+               f"{pct(d)}%, so it is hardly being trained. {verb} {p.label} "
+               f"{fmt_value(cur, p.decimals, p.units)} -> {fmt_value(proposed, p.decimals, p.units)}.")
+        limiter = {"check": label, "pass_rate": r6(rates[i]), "design_rate": r6(d)}
+        return (self._result("adjust", "rebalance", msg, level="policy", limiter=limiter,
+                             control=self._control_dict(p, cur, proposed, "harder"), evidence=evd,
+                             eligible_at=self.now),
+                ("adjust", "rebalance", p.control, "harder", proposed))
+
     def _pick_check(self, ev: _Evidence, need: str) -> int:
         rates = ev.check_rates
         if need == "easier":
@@ -616,12 +762,34 @@ class Advisor:
             for i in range(1, len(rates)):
                 if rates[i] < rates[best]:
                     best = i
-            return best
+            if self._design(best) is None:
+                return best  # a limiter with no design rate: v1's choice
+            short = None
+            for i in range(len(rates)):
+                d = self._design(i)
+                if d is not None and (short is None or d - rates[i] > short):
+                    best, short = i, d - rates[i]
+            control = self._check_control(best)
+            if control is None or not self._protected(control, "easier"):
+                return best
+            # That band was set by hand: ease another only if it is below its own design.
+            alt, alt_short = None, None
+            for i in range(len(rates)):
+                d = self._design(i)
+                c = self._check_control(i)
+                if (i == best or d is None or not rates[i] < d or c is None
+                        or self._protected(c, "easier")
+                        or self._propose(self.cfg.knobs[c], "easier") is None):
+                    continue
+                if alt is None or d - rates[i] > alt_short:
+                    alt, alt_short = i, d - rates[i]
+            return alt if alt is not None else best
         names = [c.name for c in self._bundle().checks]
         for name in self.cfg.tighten_first:
             if name in names:
                 control = self.cfg.knob_for_check.get(name)
-                if control is not None and self._propose(self.cfg.knobs[control], "harder") is not None:
+                if (control is not None and not self._protected(control, "harder")
+                        and self._propose(self.cfg.knobs[control], "harder") is not None):
                     return names.index(name)
         best = 0
         for i in range(1, len(rates)):
@@ -650,7 +818,8 @@ class Advisor:
         return {
             "name": p.control, "label": p.label, "units": p.units, "round_to": p.round_to,
             "current": r6(cur), "proposed": proposed, "direction": need, "strategy": p.strategy,
-            "auto_allowed": p.apply == "auto" and p.strategy != "rebaseline",
+            "auto_allowed": (p.apply == "auto" and p.strategy != "rebaseline"
+                             and not self._protected(p.control, need)),
         }
 
     def _eligible_at(self, p: KnobPolicy, need: str) -> int | None:
@@ -664,7 +833,7 @@ class Advisor:
         idx = self._pick_check(ev, need)
         info = self._bundle().checks[idx]
         label = self._check_label(idx)
-        limiter = {"check": label, "pass_rate": r6(ev.check_rates[idx])}
+        limiter = self._limiter(ev, idx)
         control = self.cfg.knob_for_check.get(info.name) if info.name is not None else None
         p = self.cfg.knobs.get(control) if control is not None else None
         if p is None:
@@ -696,12 +865,25 @@ class Advisor:
                 f"{head} {p.label} can change again in {mmss((eligible - self.now) / self.sr)}.",
                 level="policy", limiter=limiter, control=ctl, evidence=evd,
                 eligible_at=eligible), None
+        return self._adjust(ev, evd, head, idx, p, proposed, need)
+
+    def _limiter(self, ev: _Evidence, idx: int) -> dict:
+        d = self._design(idx)
+        return {"check": self._check_label(idx), "pass_rate": r6(ev.check_rates[idx]),
+                "design_rate": r6(d) if d is not None else None}
+
+    def _adjust(self, ev: _Evidence, evd: dict, head: str, idx: int, p: KnobPolicy,
+                proposed: float, need: str) -> tuple[dict, tuple]:
+        cur = self.values[p.control]
         verb = "Raise" if proposed > cur else "Lower"
         reason = "too_strict" if need == "easier" else "too_easy"
-        msg = (f"{head} The limiter is {label}. {verb} {p.label} "
+        msg = (f"{head} The limiter is {self._check_label(idx)}. {verb} {p.label} "
                f"{fmt_value(cur, p.decimals, p.units)} -> {fmt_value(proposed, p.decimals, p.units)}.")
-        return (self._result("adjust", reason, msg, level="policy", limiter=limiter, control=ctl,
-                             evidence=evd, eligible_at=self.now),
+        if self._protected(p.control, need):
+            msg += f" {p.label} was set by hand, so this is a suggestion only."
+        return (self._result("adjust", reason, msg, level="policy", limiter=self._limiter(ev, idx),
+                             control=self._control_dict(p, cur, proposed, need), evidence=evd,
+                             eligible_at=self.now),
                 ("adjust", reason, p.control, need, proposed))
 
     def _hint(self, info: CheckInfo, need, head, label, limiter, evd):

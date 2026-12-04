@@ -135,6 +135,7 @@ autopilot {
 | `between_moves` | duration | Minimum time between two applied changes, to any knob. |
 | `equipment_settle` | duration | Hold period after the host reports an equipment adjustment. |
 | `tighten_first` | list of check names | Order to tighten checks in when reward is above target (§5). |
+| `balance_margin` | percent | Off unless declared. While reward is on target, a trained check passing more than this many points above its **design rate** is tightened one step (`reason: "rebalance"`). See "Two trained bands" below. |
 | `<inhibit> = guard { max; say }` | entry | Ceiling (percent) on that inhibit's active share of training time, and the message shown when it's exceeded. The name must be a declared inhibit. |
 | `<check> = limiter { say }` | entry | Message shown when this check is the limiter and no policy addresses it. The name must be a named reward check. |
 
@@ -143,8 +144,8 @@ checks need names at all — every other field works even on an unnamed
 protocol.
 
 **`tighten_first` in one sentence:** loosening always follows the evidence —
-the worst-passing check is always the one eased — but *tightening* is a
-judgement call, because several checks can be passing comfortably at once
+the check furthest below where it should be is always the one eased — but
+*tightening* is a judgement call, because several checks can be passing comfortably at once
 and the protocol author decides which one to make stricter first.
 
 Every setting has a built-in default (used by every protocol, including ones
@@ -160,9 +161,38 @@ with no `autopilot { }` block at all):
 | guard `max` (per inhibit, when no `guard` entry names it) | 15% |
 | guard `say` (when the entry — or its default — has none) | "`<inhibit>` guard active `<n>`% of training time." |
 | `tighten_first` | none: tighten whichever check currently passes most often |
+| `balance_margin` | none: no rebalancing |
+
+**Two trained bands.** When a reward trains two bands at once (13-15 Hz up
+and 8-12 Hz down, say), the total can sit on target while one band is on its
+rewarded side nearly all the time and so is hardly being trained. The
+advisor can only see that if it knows what each band was *meant* to pass:
+its **design rate**. It reads that from the protocol, with no extra syntax,
+when a check's line is a fixed threshold seeded from warm-up by `percentile`
+from the same stream the check compares — a line seeded at the 60th
+percentile is designed to have the band below it 60% of the time (above it
+40%). The advisor then:
+
+- eases the band **furthest below its own design rate** when reward is too
+  strict, instead of the one with the lowest pass rate (a band a practitioner
+  just tightened on purpose passes less often by design);
+- with `balance_margin = 10%`, tightens a band passing more than 10 points
+  above its design rate while reward is on target, and if that takes reward
+  below target, eases the other band at once rather than undoing it.
+
+Pick a margin larger than one step's effect on the band (one 10% step on a
+voltage line moved the band in the 2026-12-04 session by about 7 points), or
+the advisor will tighten a band and then find it short. Guard echoes (a
+`below(level, limit)` check whose limit is seeded from a different stream or
+scaled) and rolling `percentile` thresholds have no design rate and are
+never rebalanced. See `docs/SPEC.md` §7.10.3-§7.10.4.
+
+**A practitioner's change is not undone automatically.** After a practitioner
+moves a knob by hand, advice that would move it back is still shown, but
+only as a suggestion (`auto_allowed: false`) until the next training phase.
 
 Defaults are not part of the protocol and are not in the protocol hash — they
-live in the engine, versioned as `advisor_version` (currently `"1"`). Every
+live in the engine, versioned as `advisor_version` (currently `"2"`). Every
 advice result and every audit event carries `advisor_version`, so a session
 record always shows exactly which rule set produced it.
 

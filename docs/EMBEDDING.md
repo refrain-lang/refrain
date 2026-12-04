@@ -738,14 +738,14 @@ protocol forbids.
 
 ```json
 {
-  "advisor_version": "1",
+  "advisor_version": "2",
   "id": "adv-0007",
   "state": "adjust",
   "level": "policy",
   "reason": "too_strict",
   "message": "Reward met 6% of clean time (target 10-35%). The limiter is crossover. Lower Crossover target 0.75 -> 0.70.",
   "t_s": 1312.5,
-  "limiter": { "check": "crossover", "pass_rate": 0.08 },
+  "limiter": { "check": "crossover", "pass_rate": 0.08, "design_rate": null },
   "control": {
     "name": "crossover_target", "label": "Crossover target",
     "units": "", "round_to": 0.01,
@@ -771,14 +771,14 @@ to the current state is `null`, never omitted, so a host never needs a
 
 | Key | Type | Meaning |
 |---|---|---|
-| `advisor_version` | string | Which built-in defaults and decision rules produced this result (currently `"1"`); independent of the protocol's own `meta.version`. |
+| `advisor_version` | string | Which built-in defaults and decision rules produced this result (currently `"2"`); independent of the protocol's own `meta.version`. |
 | `id` | string \| null | `adv-NNNN`, present for `hint` and `adjust`; stable across chunks while the knob, direction, and proposed value are unchanged, so the UI doesn't flicker. |
 | `state` | string | `collecting` \| `hold` \| `hint` \| `adjust`. |
 | `level` | string | `observation` \| `hint` \| `policy` — a UI affordance: style/gate `policy`-level results more prominently than plain observations. |
 | `reason` | string | See "Reason codes" below. |
 | `message` | string | English-language fallback. Hosts style or translate by `reason`; `message` is always safe to show as-is. |
 | `t_s` | number | Session sample time (seconds) this result was computed at. |
-| `limiter` | object \| null | `{ "check": <name or "check N">, "pass_rate": <0..1> }`, present from decision step 8 onward (once a limiting check has been selected). |
+| `limiter` | object \| null | `{ "check": <name or "check N">, "pass_rate": <0..1>, "design_rate": <0..1> \| null }`, present from decision step 9 onward (once a limiting check has been selected) and on a `rebalance`. `design_rate` is the share of time the check's line was designed to pass, from the percentile its seed measured at (`docs/SPEC.md` §7.10.4); `null` when the check has none. |
 | `control` | object \| null | Present for `hint` and `adjust`. For a `hint`, `proposed`, `round_to`, and `strategy` are `null` and `auto_allowed` is `false` — see below. |
 | `evidence` | object \| null | Present once an evidence window exists. It can be `null` while `collecting` right after the window restarts (a new training phase, an applied or manual change, an equipment change) until the next chunk arrives. For a protocol with no reward condition (`reason: "observing"`), `reward_rate` is `null`; `target` is still the `[low, high]` pair and `checks` is `{}` (empty, not null). |
 | `eligible_at_s` | number \| null | When a currently-blocked knob becomes eligible again (`cooldown`), or the current time for a fresh `adjust`/`reversal`. |
@@ -795,13 +795,20 @@ to the current state is `null`, never omitted, so a host never needs a
 | `proposed` | number \| null | The proposed value; `null` for a hint or when no move is possible (`at_limit`). |
 | `direction` | string | `"harder"` or `"easier"`. |
 | `strategy` | string \| null | `"fixed_step"` \| `"proportional_step"` \| `"rebaseline"`; `null` for a hint. |
-| `auto_allowed` | boolean | Whether the protocol allows this knob to be changed automatically (`apply = "auto"`, and not a `rebaseline` proposal). It describes the policy, not the moment: it is also `true` on an `at_limit` or `cooldown` hold, where `apply_advice` still refuses because the result is not an `adjust`. Always `false` for a hint and for a `rebaseline` proposal. |
+| `auto_allowed` | boolean | Whether this move may be applied automatically: the protocol allows it (`apply = "auto"`, and not a `rebaseline` proposal) **and** it would not undo the practitioner's own manual change to this knob (`docs/SPEC.md` §7.10.6 — such advice still shows, with a message saying it is a suggestion only). It is also `true` on an `at_limit` or `cooldown` hold, where `apply_advice` still refuses because the result is not an `adjust`. Always `false` for a hint and for a `rebaseline` proposal. |
 
 ### Reason codes
 
 `not_training_phase`, `equipment_settling`, `guard`, `collecting`,
 `observing`, `on_track`, `no_knob`, `at_limit`, `cooldown`, `too_strict`,
-`too_easy`, `reversal`. `observing` means the protocol has no reward
+`too_easy`, `reversal`, `rebalance`. `rebalance` (advisor `"2"`, only when the
+protocol declares `balance_margin`) is an `adjust` made while reward is on
+track: one trained band passes so far above its design rate that it is hardly
+being trained, so its line is tightened one step. If that takes reward below
+range, the next result is usually a `too_strict` easing the *other* band,
+proposed at once rather than after `between_moves`. Hosts that switch on
+`reason` should treat an unknown reason as they would `too_easy`: an
+`adjust` with a message. `observing` means the protocol has no reward
 condition for the advisor to judge (a continuous-only reward, or a
 weighted-composite reward) — it is a normal hold, not an error.
 
