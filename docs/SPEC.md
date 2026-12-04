@@ -1060,6 +1060,7 @@ autopilot {
   between_moves     = 3 min
   equipment_settle  = 60 s
   tighten_first     = ["crossover", "theta"]
+  balance_margin    = 10%                     // off unless declared
 
   // guards: hold and explain when an inhibit is active too often
   delta = guard { max = 15%; say = "Slow activity rising; may be drifting toward sleep. Check alertness." }
@@ -1084,6 +1085,7 @@ autopilot {
 | `between_moves` | duration | Minimum time between two applied changes (to any knob). |
 | `equipment_settle` | duration | Hold after the host reports an equipment change. |
 | `tighten_first` | array of check names | Order in which named checks are tightened when reward is above target (§7.10.4). |
+| `balance_margin` | percent | Turns on rebalancing (§7.10.3 step 7): while reward is inside `reward_target`, a trained check passing more than this many points above its **design rate** (§7.10.4) is tightened one step, because a band on the rewarded side nearly all the time is hardly being trained. Strictly between 0% and 100%; make it larger than one step's effect on the check, or the advisor will rebalance a band, then find it short. Absent = off. |
 
 **Entries** (distinguished from settings by their block kind; an entry whose name collides with a setting name is a `ResolveError`):
 
@@ -1092,7 +1094,7 @@ autopilot {
 | `<inhibit> = guard { max; say }` | Ceiling (percent) on that inhibit's active share of training time, and the message shown when exceeded. The name must be a declared inhibit. |
 | `<check> = limiter { say }` | Message used when this check is the limiter and no eligible policy fixes it. The name must be a named reward check. |
 
-**Built-in defaults**, used for any setting the block omits — including protocols with no `autopilot { }` block at all — versioned as `ADVISOR_VERSION = "1"` (`advisor_version` in every advice result and audit event, §7.10):
+**Built-in defaults**, used for any setting the block omits — including protocols with no `autopilot { }` block at all — versioned as `ADVISOR_VERSION = "2"` (`advisor_version` in every advice result and audit event, §7.10):
 
 | Setting | Default | Source |
 |---|---|---|
@@ -1104,6 +1106,7 @@ autopilot {
 | guard `max` (every inhibit, when no `guard` entry names it) | 15% | Coherence Recorder `guidance.py`'s guard ceiling |
 | guard `say` (an entry — or the default — with none) | "`<inhibit>` guard active `<n>`% of training time." | — |
 | `tighten_first` | none: tighten whichever check currently passes most often | — |
+| `balance_margin` | none: rebalancing is off. It has no built-in default because no source backs one; it was introduced from one trainee's session (2026-12-04) | — |
 
 Defaults are not part of the protocol and are not in `content_hash`.
 
@@ -1579,7 +1582,7 @@ Python and Rust format floats differently).
 inhibit changes — by manual `set_control`, by `apply_advice`, or by a
 baseline seed firing — when the host calls `mark_equipment_change()`, or when
 a new phase in `phases` begins. A manual `set_control` on such a control also
-starts the `between_moves` cooldown (§7.10.3 step 11, §7.10.6), exactly as an
+starts the `between_moves` cooldown (§7.10.3 step 12, §7.10.6), exactly as an
 applied advice does — the advisor treats "the practitioner just moved this knob
 by hand" the same as "autopilot just moved it" for cooldown purposes.
 
@@ -1594,17 +1597,18 @@ Evaluated after every chunk; the first step that applies decides the result.
 | 3 | Some inhibit's active share of in-training samples in the window exceeds its guard `max` (the worst one is reported). Only inhibits that can mute output count: when the active block declares a non-empty inhibit set, only those; otherwise every inhibit | `hold` / `guard`, with that guard's message (below) |
 | 4 | Clean time in the window is less than `watch` | `collecting` / `collecting`, with progress |
 | 5 | The protocol has no reward condition to judge (a continuous-only reward, or a weighted-composite reward) | `hold` / `observing` |
-| 6 | The last change made through `apply_advice` went toward *harder* and reward rate is now below `low`, or toward *easier* and reward rate is now above `high`; evaluated once, on the first full window after that change | `adjust` / `reversal` — propose the pre-change value; bypasses `between_moves`. Once fired it stands until applied or dismissed, or until a later full window's reward rate is back inside the target band, which drops it and lets the normal decision take over |
-| 7 | `low ≤ reward rate ≤ high` | `hold` / `on_track` |
-| 8 | Select the limiting check (§7.10.4) | — |
-| 9 | No surviving policy fixes that check | `hold` / `no_knob` (with the `limiter` entry's message, if any), or `hint` (§7.10.5) when the protocol declares no knob policies at all and the trace is unambiguous |
-| 10 | The knob is at its limit in the needed direction | `hold` / `at_limit` |
-| 11 | Less than `between_moves` since the last applied (or manual) change, or the same knob and direction was dismissed within `between_moves` | `hold` / `cooldown` (with `eligible_at_s`) |
-| 12 | Otherwise | `adjust` / `too_strict` or `too_easy`, with the proposed value |
+| 6 | The last change made through `apply_advice` went toward *harder* and reward rate is now below `low`, or toward *easier* and reward rate is now above `high`; evaluated once, on the first full window after that change | `adjust` / `reversal` — propose the pre-change value; bypasses `between_moves`. Once fired it stands until applied or dismissed, or until a later full window's reward rate is back inside the target band, which drops it and lets the normal decision take over. **After a rebalance** (step 7) that took reward below `low`, the advisor first runs the too-strict pick (§7.10.4): if it names a different check whose knob can move easier, is not hand-set against easing and was not dismissed in that direction within `between_moves`, it proposes that instead, as `adjust` / `too_strict`, also bypassing `between_moves`; dismissing it offers the plain reversal. Applying a reversal of a rebalance latches that knob (below) |
+| 7 | `balance_margin` is declared, `low ≤ reward rate ≤ high`, the active reward is `all_of`, and at least two checks have a design rate (§7.10.4) and a surviving policy on the very knob that sets their line. Among those, a check whose pass rate is more than `balance_margin` above its design rate (strictly, unrounded), whose knob can move harder, is not latched and is not hand-set against tightening (§7.10.6): the one furthest above, ties by declaration order. If its knob is in cooldown (step 12's rule) this step does not apply | `adjust` / `rebalance`, tightening that knob one step |
+| 8 | `low ≤ reward rate ≤ high` | `hold` / `on_track` |
+| 9 | Select the limiting check (§7.10.4) | — |
+| 10 | No surviving policy fixes that check | `hold` / `no_knob` (with the `limiter` entry's message, if any), or `hint` (§7.10.5) when the protocol declares no knob policies at all and the trace is unambiguous |
+| 11 | The knob is at its limit in the needed direction | `hold` / `at_limit` |
+| 12 | Less than `between_moves` since the last applied (or manual) change, or the same knob and direction was dismissed within `between_moves` | `hold` / `cooldown` (with `eligible_at_s`) |
+| 13 | Otherwise | `adjust` / `too_strict` or `too_easy`, with the proposed value. When the move would undo a practitioner's hand-set change (§7.10.6) the result's `auto_allowed` is `false` and the message ends "`<label>` was set by hand, so this is a suggestion only." |
 
-A protocol with no knob policies still runs every step; step 6 never fires
-(there is no applied change to reverse), and step 9 yields `hint` or
-`no_knob`. `observing` (step 5) is a reason, not a special case elsewhere in
+A protocol with no knob policies still runs every step; steps 6 and 7 never
+fire (there is no applied change to reverse and no policy to rebalance), and
+step 10 yields `hint` or `no_knob`. `observing` (step 5) is a reason, not a special case elsewhere in
 the procedure — a continuous-only protocol reports collecting/guard/phase
 holds exactly like any other, it simply never reaches a reward-rate judgement.
 
@@ -1612,16 +1616,47 @@ holds exactly like any other, it simply never reaches a reward-rate judgement.
 `<n>`% of training time."; a guard with `say = "<text>"` reports "`<text>`
 (`<inhibit>` guard active `<n>`% of training time)."
 
+**Rebalance message.** "`<head>` `<check>` is met `<n>`% of clean time, above
+its design rate of `<d>`%, so it is hardly being trained. Raise|Lower
+`<label>` `<current>` -> `<proposed>`." — `<head>` being the usual "Reward
+met … (target …)." sentence.
+
 #### 7.10.4 Which check
 
-- **Too strict** (reward rate below `low`): the check with the **lowest**
-  pass rate, ties broken by declaration order. Autopilot never loosens a
-  different check to compensate — if the limiting check has no knob, it
-  holds and says why.
+**Design rate.** A check has one when its line is fixed and was set from the
+trainee's own warm-up: `above`/`below(S, k)`, or `(S, "t")` with
+`t = absolute(value: k)`, where the knob `k` is seeded by `percentile` (§4.9.4)
+with no `scale`, measured from the very stream `S` the check compares. The
+seed's percentile *p* is then the share of time the line was designed to
+pass: *p*% for `below`, (100 − *p*)% for `above`. The value is captured when
+the seed writes the control (a `target_pct` that names a `percent` control is
+read at that moment, so changing that control later does not move a line
+that was already drawn); a re-seed captures it again, and a seed that never
+fires leaves the check with none. A rolling `percentile` threshold has none
+(its pass rate follows the knob by construction), nor does a limit seeded
+from a different stream or scaled — a guard set at a multiple of the
+warm-up median — nor any check of an `any_of` reward. The trace is a pure
+function of the IR (`design_sources` in `advisor_trace.py` and `advisor.rs`),
+so it needs no wire field. Each advice result's `limiter` carries the check's
+`design_rate` (or `null`).
+
+- **Too strict** (reward rate below `low`): find the check with the
+  **lowest** pass rate, ties by declaration order. If it has no design rate,
+  it is the limiter (a real limiter with no knob, or a guard echo, is never
+  passed over). Otherwise the limiter is the check **furthest below its own
+  design rate** (largest design − pass rate) among those with one, ties by
+  declaration order. If that check's knob is hand-set against easing
+  (§7.10.6), another check with a design rate is preferred only if it is
+  strictly below that rate, has a surviving policy that can move easier and
+  is not hand-set itself (the furthest below wins); otherwise the hand-set
+  one stays the limiter and the advice is a suggestion only. Autopilot never
+  loosens a check at or above its design rate to compensate — if the
+  limiting check has no knob, it holds and says why.
 - **Too easy** (reward rate above `high`): the first check named in
   `tighten_first` that has a surviving policy not already at its harder
-  limit; if `tighten_first` is absent or every named check in it is
-  exhausted, the check with the **highest** pass rate.
+  limit and not hand-set against tightening; if `tighten_first` is absent or
+  every named check in it is exhausted, the check with the **highest** pass
+  rate.
 
 #### 7.10.5 Direction hints (no policy)
 
@@ -1669,7 +1704,7 @@ advice does not flicker chunk to chunk.
 | Event `kind` | Emitted by | When |
 |---|---|---|
 | `suggested` | advisor | A new id is first emitted. |
-| `superseded` | advisor | A standing id is replaced by a different result at decision steps 4–12, or by a manual control change. |
+| `superseded` | advisor | A standing id is replaced by a different result at decision steps 4–13, or by a manual control change. |
 | `blocked` | advisor | A standing id is replaced by a hold at steps 1–3 (carries the hold reason). |
 | `applied` | `apply_advice` | With `by: "practitioner"` or `by: "autopilot"`, and the from/to values. |
 | `dismissed` | `dismiss_advice` | |
@@ -1679,11 +1714,34 @@ advice does not flicker chunk to chunk.
 Routine `collecting` and `on_track` results are not events; only transitions
 between results are logged.
 
+**A practitioner's hand-set change is not undone automatically.** A manual
+`set_control` that moves a knob with a surviving policy records the direction
+that would take it back. Until the record clears, any advice moving that knob
+in that direction still appears, but with `auto_allowed: false`, so
+`apply_advice(id, by = "autopilot")` refuses it and the practitioner decides;
+moves further in the practitioner's own direction are unaffected. The record
+clears when a new training phase starts, when a seed writes the control, when
+the practitioner applies advice on it, or when a later manual change
+re-records it. (Advisor v1 eased a hand-set line three minutes after a
+practitioner tightened it on purpose.)
+
+**Rebalance latch.** A knob is not rebalanced (§7.10.3 step 7) again for the
+rest of the phase once advice that eases it is applied, once a reversal of
+its rebalance is applied, or once its rebalance is dismissed. The latch
+clears when a new training phase starts or when a seed or manual change
+writes that knob. Without it a band could be tightened, reversed and
+tightened again every few minutes on a live trainee.
+
 #### 7.10.7 Determinism, and advice is not a tap
 
 Every advice result and every audit event carries `advisor_version`
-(currently `"1"`), so a session record shows exactly which built-in defaults
+(currently `"2"`), so a session record shows exactly which built-in defaults
 and decision rules produced it, independent of the protocol's own version.
+Version `"2"` added design rates, the `rebalance` step, the follow-up after a
+rebalance, hand-set protection and the `limiter.design_rate` key; a protocol
+with no seeded fixed line, no `balance_margin` and no manual change to a
+policy knob gets the same advice as `"1"`, apart from the version string and
+a `null` `limiter.design_rate`.
 
 Numbers are rounded to 6 decimal places before serialization
 (`r6(x) = floor(x·1e6 + 0.5)/1e6`, mirrored for negatives) and percentages are

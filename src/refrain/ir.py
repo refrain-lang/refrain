@@ -362,6 +362,9 @@ class IRAutopilot:
     between_moves_ms: float | None = None
     equipment_settle_ms: float | None = None
     tighten_first: tuple[str, ...] = ()
+    # Points (as a fraction) a designed check may pass above its design rate
+    # before the advisor rebalances it (SPEC §7.10.3 step 7). None = off.
+    balance_margin: float | None = None
     guards: tuple[IRGuard, ...] = ()
     limiters: tuple[IRLimiter, ...] = ()
     loc: Loc | None = None

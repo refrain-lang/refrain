@@ -5,6 +5,54 @@ based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/) — minor
 bumps are additive; major bumps may break compatibility.
 
+## [Unreleased]
+
+### Changed
+
+- **Autopilot advice v2 (`advisor_version` "2"): it notices a trained band
+  that isn't being trained, and leaves a practitioner's change alone.** From a
+  live `lowbeta_up_alpha_down_volume` session (2026-12-04): with both bands'
+  total on target, the 8-12 Hz band sat below its line 80-85% of the time for
+  five minutes, so it was hardly being trained, and the advisor did nothing.
+  When the practitioner then tightened that line, the total fell below target
+  and the advisor eased the lowest-passing band — the one just tightened on
+  purpose — three minutes later. Both engines, parity-gated
+  (`docs/SPEC.md` §7.10.3-§7.10.7):
+  - **Design rates.** A check whose line is a fixed threshold seeded from
+    warm-up by `percentile`, measured from the same stream the check
+    compares, was designed to pass at the seed's percentile (below) or 100
+    minus it (above). The rate is captured when the seed fires and reported
+    as `limiter.design_rate` (`null` when a check has none: rolling
+    percentiles, scaled or cross-stream seeds such as guard limits, `any_of`
+    rewards).
+  - **Easing picks the band furthest below its own design rate**, not the
+    lowest pass rate. A lowest-passing check with no design rate (a knobless
+    limiter, a guard echo) is still the limiter, as before.
+  - **A practitioner's manual change is not undone automatically.** Advice
+    that would move a hand-set knob back is shown with `auto_allowed: false`
+    and "... was set by hand, so this is a suggestion only." until the next
+    training phase, a seed write, or the practitioner applying advice on it.
+    Another band is eased instead only if it is below its own design rate.
+  - **New `balance_margin` setting in `autopilot { }`, off unless declared.**
+    With it, while reward is on target, a band passing more than the margin
+    above its design rate is tightened one step (new reason `rebalance`). If
+    that takes reward below target, the next window eases the other band at
+    once (`too_strict`, skipping `between_moves`) instead of reversing; when
+    no other band is short it reverses, and a reversed, dismissed or eased
+    knob is not rebalanced again that phase. The IR-JSON key is emitted only
+    when declared, so existing protocols keep their bytes and
+    `content_hash`, and it bumps no `refrain_ir_version`: an older engine
+    ignores it and never rebalances.
+
+  **Host impact.** Every advice result's `limiter` object has a new key,
+  `design_rate`; `autopilot_policy()` has `balance_margin`; there is a new
+  reason, `rebalance` (an ordinary one-control `adjust`); `auto_allowed` can
+  now be `false` on a knob whose policy says `apply = "auto"`. A host that
+  pins the advice key set, or switches on `reason` without a default,
+  needs updating. A protocol with no seeded fixed line, no `balance_margin`
+  and no manual change to a policy knob gets the same advice as before,
+  apart from the version string and a `null` `design_rate`.
+
 ## [0.29.1] — 2026-12-03
 
 Mobile (uniffi) bridge fixes only. The evaluator, the IR and the Python

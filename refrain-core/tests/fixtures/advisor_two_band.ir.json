@@ -1,0 +1,913 @@
+{
+  "refrain_ir_version": "0.4",
+  "name": "two_band",
+  "extends": null,
+  "sample_rate_hz": 256.0,
+  "channels": [
+    "Cz"
+  ],
+  "requires": {
+    "coupling": null,
+    "sample_rate_min_hz": 256,
+    "sample_rate_chosen_hz": 256,
+    "channels": [
+      "Cz"
+    ],
+    "impedance": "not_required",
+    "markers": "not_required"
+  },
+  "meta": {
+    "version": {
+      "node": "string",
+      "value": "1.0.0"
+    },
+    "evidence": {
+      "node": "string",
+      "value": "clinical"
+    },
+    "description": {
+      "node": "string",
+      "value": "two-band autopilot demo"
+    }
+  },
+  "inputs": {
+    "raw": {
+      "canonical_name": "input/raw",
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "montage": {
+        "node": "call",
+        "callee": "passthrough",
+        "args": [],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      }
+    }
+  },
+  "derives": {
+    "b_env": {
+      "canonical_name": "derive/b_env",
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "expression": {
+        "node": "call",
+        "callee": "magnitude",
+        "args": [
+          {
+            "name": null,
+            "value": {
+              "node": "stream_ref",
+              "target": "input/raw",
+              "stream_type": {
+                "value_kind": "scalar",
+                "dimensions": {
+                  "time": 0,
+                  "voltage": 1
+                },
+                "vector_size": null
+              }
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "upstream": [
+        "input/raw"
+      ]
+    },
+    "a_env": {
+      "canonical_name": "derive/a_env",
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "expression": {
+        "node": "call",
+        "callee": "magnitude",
+        "args": [
+          {
+            "name": null,
+            "value": {
+              "node": "stream_ref",
+              "target": "input/raw",
+              "stream_type": {
+                "value_kind": "scalar",
+                "dimensions": {
+                  "time": 0,
+                  "voltage": 1
+                },
+                "vector_size": null
+              }
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "upstream": [
+        "input/raw"
+      ]
+    },
+    "g_env": {
+      "canonical_name": "derive/g_env",
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "expression": {
+        "node": "call",
+        "callee": "magnitude",
+        "args": [
+          {
+            "name": null,
+            "value": {
+              "node": "stream_ref",
+              "target": "input/raw",
+              "stream_type": {
+                "value_kind": "scalar",
+                "dimensions": {
+                  "time": 0,
+                  "voltage": 1
+                },
+                "vector_size": null
+              }
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "upstream": [
+        "input/raw"
+      ]
+    },
+    "g_level": {
+      "canonical_name": "derive/g_level",
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "expression": {
+        "node": "binop",
+        "op": "/",
+        "left": {
+          "node": "stream_ref",
+          "target": "derive/g_env",
+          "stream_type": {
+            "value_kind": "scalar",
+            "dimensions": {
+              "time": 0,
+              "voltage": 1
+            },
+            "vector_size": null
+          }
+        },
+        "right": {
+          "node": "number",
+          "value": 3.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          },
+          "unit": null
+        },
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "upstream": [
+        "derive/g_env"
+      ]
+    }
+  },
+  "thresholds": {
+    "b_t": {
+      "canonical_name": "threshold/b_t",
+      "signal": "derive/b_env",
+      "threshold_call": {
+        "node": "call",
+        "callee": "absolute",
+        "args": [
+          {
+            "name": "value",
+            "value": {
+              "node": "control_ref",
+              "target": "control/b_uv",
+              "default": 2.0,
+              "dims": {
+                "time": 0,
+                "voltage": 1
+              }
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "live_tunable": true
+    },
+    "a_t": {
+      "canonical_name": "threshold/a_t",
+      "signal": "derive/a_env",
+      "threshold_call": {
+        "node": "call",
+        "callee": "absolute",
+        "args": [
+          {
+            "name": "value",
+            "value": {
+              "node": "control_ref",
+              "target": "control/a_uv",
+              "default": 4.0,
+              "dims": {
+                "time": 0,
+                "voltage": 1
+              }
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "live_tunable": true
+    },
+    "g_t": {
+      "canonical_name": "threshold/g_t",
+      "signal": "derive/g_level",
+      "threshold_call": {
+        "node": "call",
+        "callee": "absolute",
+        "args": [
+          {
+            "name": "value",
+            "value": {
+              "node": "control_ref",
+              "target": "control/g_uv",
+              "default": 2.0,
+              "dims": {
+                "time": 0,
+                "voltage": 1
+              }
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "live_tunable": false
+    }
+  },
+  "inhibits": {},
+  "reward": {
+    "continuous": null,
+    "event": {
+      "node": "call",
+      "callee": "dwell",
+      "args": [
+        {
+          "name": "condition",
+          "value": {
+            "node": "call",
+            "callee": "all_of",
+            "args": [
+              {
+                "name": null,
+                "value": {
+                  "node": "array",
+                  "elements": [
+                    {
+                      "node": "call",
+                      "callee": "above",
+                      "args": [
+                        {
+                          "name": null,
+                          "value": {
+                            "node": "stream_ref",
+                            "target": "derive/b_env",
+                            "stream_type": {
+                              "value_kind": "scalar",
+                              "dimensions": {
+                                "time": 0,
+                                "voltage": 1
+                              },
+                              "vector_size": null
+                            }
+                          }
+                        },
+                        {
+                          "name": null,
+                          "value": {
+                            "node": "threshold_ref",
+                            "target": "threshold/b_t",
+                            "stream_type": {
+                              "value_kind": "scalar",
+                              "dimensions": {
+                                "time": 0,
+                                "voltage": 1
+                              },
+                              "vector_size": null
+                            }
+                          }
+                        }
+                      ],
+                      "stream_type": {
+                        "value_kind": "boolean",
+                        "dimensions": {
+                          "time": 0,
+                          "voltage": 0
+                        },
+                        "vector_size": null
+                      }
+                    },
+                    {
+                      "node": "call",
+                      "callee": "below",
+                      "args": [
+                        {
+                          "name": null,
+                          "value": {
+                            "node": "stream_ref",
+                            "target": "derive/a_env",
+                            "stream_type": {
+                              "value_kind": "scalar",
+                              "dimensions": {
+                                "time": 0,
+                                "voltage": 1
+                              },
+                              "vector_size": null
+                            }
+                          }
+                        },
+                        {
+                          "name": null,
+                          "value": {
+                            "node": "threshold_ref",
+                            "target": "threshold/a_t",
+                            "stream_type": {
+                              "value_kind": "scalar",
+                              "dimensions": {
+                                "time": 0,
+                                "voltage": 1
+                              },
+                              "vector_size": null
+                            }
+                          }
+                        }
+                      ],
+                      "stream_type": {
+                        "value_kind": "boolean",
+                        "dimensions": {
+                          "time": 0,
+                          "voltage": 0
+                        },
+                        "vector_size": null
+                      }
+                    },
+                    {
+                      "node": "call",
+                      "callee": "below",
+                      "args": [
+                        {
+                          "name": null,
+                          "value": {
+                            "node": "stream_ref",
+                            "target": "derive/g_level",
+                            "stream_type": {
+                              "value_kind": "scalar",
+                              "dimensions": {
+                                "time": 0,
+                                "voltage": 1
+                              },
+                              "vector_size": null
+                            }
+                          }
+                        },
+                        {
+                          "name": null,
+                          "value": {
+                            "node": "threshold_ref",
+                            "target": "threshold/g_t",
+                            "stream_type": {
+                              "value_kind": "scalar",
+                              "dimensions": {
+                                "time": 0,
+                                "voltage": 1
+                              },
+                              "vector_size": null
+                            }
+                          }
+                        }
+                      ],
+                      "stream_type": {
+                        "value_kind": "boolean",
+                        "dimensions": {
+                          "time": 0,
+                          "voltage": 0
+                        },
+                        "vector_size": null
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            "stream_type": {
+              "value_kind": "boolean",
+              "dimensions": {
+                "time": 0,
+                "voltage": 0
+              },
+              "vector_size": null
+            }
+          }
+        },
+        {
+          "name": "duration",
+          "value": {
+            "node": "number",
+            "value": 1000.0,
+            "dims": {
+              "time": 1,
+              "voltage": 0
+            },
+            "unit": "ms"
+          }
+        }
+      ],
+      "stream_type": {
+        "value_kind": "event",
+        "dimensions": {
+          "time": 0,
+          "voltage": 0
+        },
+        "vector_size": null
+      },
+      "coeffs": {
+        "dwell_samples": 256
+      }
+    },
+    "combine": "all",
+    "components": [],
+    "check_names": [
+      "beta",
+      "alpha",
+      "g_clear"
+    ]
+  },
+  "output": {
+    "audio_chime": {
+      "node": "reward_field",
+      "field_path": "event",
+      "stream_type": {
+        "value_kind": "event",
+        "dimensions": {
+          "time": 0,
+          "voltage": 0
+        },
+        "vector_size": null
+      }
+    }
+  },
+  "controls": {
+    "b_pct": {
+      "canonical_name": "control/b_pct",
+      "type_kind": "percent",
+      "dims": {
+        "time": 0,
+        "voltage": 0
+      },
+      "default": {
+        "node": "number",
+        "value": 20.0,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "range_low": {
+        "node": "number",
+        "value": 5.0,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "range_high": {
+        "node": "number",
+        "value": 95.0,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "log_scale": false,
+      "label": null,
+      "live_tunable": true,
+      "tune_strategy": null
+    },
+    "a_pct": {
+      "canonical_name": "control/a_pct",
+      "type_kind": "percent",
+      "dims": {
+        "time": 0,
+        "voltage": 0
+      },
+      "default": {
+        "node": "number",
+        "value": 60.0,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "range_low": {
+        "node": "number",
+        "value": 5.0,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "range_high": {
+        "node": "number",
+        "value": 95.0,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "log_scale": false,
+      "label": null,
+      "live_tunable": true,
+      "tune_strategy": null
+    },
+    "b_uv": {
+      "canonical_name": "control/b_uv",
+      "type_kind": "voltage",
+      "dims": {
+        "time": 0,
+        "voltage": 1
+      },
+      "default": {
+        "node": "number",
+        "value": 2.0,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "range_low": {
+        "node": "number",
+        "value": 0.1,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "range_high": {
+        "node": "number",
+        "value": 20.0,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "log_scale": false,
+      "label": null,
+      "live_tunable": true,
+      "tune_strategy": null,
+      "seed": {
+        "statistic": "percentile",
+        "from": "derive/b_env",
+        "window_samples": 2560,
+        "target_pct": {
+          "node": "control_ref",
+          "target": "control/b_pct",
+          "default": 20.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          }
+        }
+      },
+      "autopilot": {
+        "strategy": "proportional_step",
+        "fixes": "beta",
+        "higher_is": "harder",
+        "apply": "auto",
+        "limits": [
+          0.1,
+          20.0
+        ],
+        "round_to": 0.1,
+        "decimals": 1,
+        "say": "Beta line",
+        "between_moves_samples": null,
+        "step": 0.1,
+        "from": null,
+        "window_samples": null,
+        "percentile": null,
+        "citation": []
+      }
+    },
+    "a_uv": {
+      "canonical_name": "control/a_uv",
+      "type_kind": "voltage",
+      "dims": {
+        "time": 0,
+        "voltage": 1
+      },
+      "default": {
+        "node": "number",
+        "value": 4.0,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "range_low": {
+        "node": "number",
+        "value": 0.1,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "range_high": {
+        "node": "number",
+        "value": 20.0,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "log_scale": false,
+      "label": null,
+      "live_tunable": true,
+      "tune_strategy": null,
+      "seed": {
+        "statistic": "percentile",
+        "from": "derive/a_env",
+        "window_samples": 2560,
+        "target_pct": {
+          "node": "control_ref",
+          "target": "control/a_pct",
+          "default": 60.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          }
+        }
+      },
+      "autopilot": {
+        "strategy": "proportional_step",
+        "fixes": "alpha",
+        "higher_is": "easier",
+        "apply": "auto",
+        "limits": [
+          0.1,
+          20.0
+        ],
+        "round_to": 0.1,
+        "decimals": 1,
+        "say": "Alpha line",
+        "between_moves_samples": null,
+        "step": 0.1,
+        "from": null,
+        "window_samples": null,
+        "percentile": null,
+        "citation": []
+      }
+    },
+    "g_uv": {
+      "canonical_name": "control/g_uv",
+      "type_kind": "voltage",
+      "dims": {
+        "time": 0,
+        "voltage": 1
+      },
+      "default": {
+        "node": "number",
+        "value": 2.0,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "range_low": {
+        "node": "number",
+        "value": 0.1,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "range_high": {
+        "node": "number",
+        "value": 20.0,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "log_scale": false,
+      "label": null,
+      "live_tunable": true,
+      "tune_strategy": null,
+      "seed": {
+        "statistic": "percentile",
+        "from": "derive/g_env",
+        "window_samples": 2560,
+        "target_pct": {
+          "node": "number",
+          "value": 50.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          },
+          "unit": null
+        }
+      }
+    }
+  },
+  "session": {
+    "phases": [
+      {
+        "name": "warmup",
+        "duration_ms": 10000.0,
+        "output_muted": true,
+        "mode": "timed",
+        "block": null
+      },
+      {
+        "name": "train1",
+        "duration_ms": 300000.0,
+        "output_muted": false,
+        "mode": "timed",
+        "block": null
+      },
+      {
+        "name": "rest",
+        "duration_ms": 10000.0,
+        "output_muted": true,
+        "mode": "timed",
+        "block": null
+      },
+      {
+        "name": "train2",
+        "duration_ms": 300000.0,
+        "output_muted": false,
+        "mode": "timed",
+        "block": null
+      }
+    ]
+  },
+  "blocks": {},
+  "reward_bundles": {},
+  "topological_order": [
+    "control/b_pct",
+    "control/a_pct",
+    "control/b_uv",
+    "control/a_uv",
+    "control/g_uv",
+    "input/raw",
+    "derive/b_env",
+    "derive/a_env",
+    "derive/g_env",
+    "derive/g_level",
+    "threshold/b_t",
+    "threshold/a_t",
+    "threshold/g_t"
+  ],
+  "autopilot": {
+    "evidence": "exploratory",
+    "citation": [
+      "Test policy"
+    ],
+    "rationale": "Test rationale",
+    "reviewed": null,
+    "reward_target": [
+      0.45,
+      0.65
+    ],
+    "phases": null,
+    "watch_samples": 5120,
+    "between_moves_samples": 7680,
+    "equipment_settle_samples": null,
+    "tighten_first": [],
+    "guards": {},
+    "limiters": {},
+    "balance_margin": 0.1
+  }
+}

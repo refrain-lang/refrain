@@ -234,6 +234,7 @@ and stays at whatever version its other features already put it at.
 | `phases` | array of string \| null | `null` means "use the built-in default" (every non-muted phase), not "no phases". |
 | `watch_samples`, `between_moves_samples`, `equipment_settle_samples` | integer ≥ 1, or null | Durations baked to samples **at this document's `sample_rate_hz`**, the same rebaking discipline as `seed`'s `window_samples`. `null` means "use the engine's built-in default in real time," which is itself baked to samples against whatever rate the engine runs at — not a wire-carried number. |
 | `tighten_first` | array of string | Empty array, not null, when the source omitted it. |
+| `balance_margin` | number (fraction, 0..1), **optional key** | Emitted only when the source declares `balance_margin` (`10%` becomes `0.1`); absent otherwise, so every autopilot object written before the setting existed is byte-identical and keeps its `content_hash`. Advice-only: an engine that predates it ignores the key (the object is open) and never rebalances, which is the advice it always gave, so it bumps no `refrain_ir_version`. |
 | `guards` | object, keyed by inhibit name | One entry per *declared* inhibit that has an explicit `guard { }` entry — an inhibit with no entry (using the built-in 15%/no-message default) has no key here at all; the advisor fills the default at runtime. |
 | `limiters` | object, keyed by check name | One entry per declared `limiter { }` entry. `{}` when none are declared. |
 

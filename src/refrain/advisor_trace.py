@@ -131,6 +131,60 @@ def trace_check(check: dict, ir: dict) -> tuple[str, str] | None:
     return cand, base
 
 
+def design_source(check: dict, ir: dict) -> dict | None:
+    """Where a check's design pass rate comes from (SPEC §7.10.4), or None.
+
+    A check has a design rate only when its threshold is a fixed line set by
+    one seeded knob: `above`/`below(S, k)` or `(S, "t")` with
+    `t = absolute(value: k)`, `k` seeded by `percentile` with no `scale`, and
+    the seed measured from the very stream `S` the check compares. Then the
+    seed's percentile p is the rate the line was designed to pass: p% for
+    `below`, (100 - p)% for `above`. Anything else (a rolling `percentile`
+    threshold, a seed read from a different stream or scaled, as in a guard
+    limit set at a multiple of a warm-up median) has none."""
+    traced = trace_check(check, ir)
+    if traced is None:
+        return None
+    knob = traced[0]
+    sig = _arg(check, "signal", 0)
+    thr = _arg(check, "threshold", 1)
+    if not isinstance(sig, dict) or sig.get("node") != "stream_ref":
+        return None
+    if thr.get("node") == "threshold_ref":
+        th = (ir.get("thresholds") or {}).get(_bare(thr.get("target", "")))
+        if th is None or (th.get("threshold_call") or {}).get("callee") != "absolute":
+            return None
+    elif thr.get("node") != "control_ref":
+        return None
+    seed = ((ir.get("controls") or {}).get(knob) or {}).get("seed")
+    if (not seed or seed.get("statistic") != "percentile"
+            or float(seed.get("scale", 1.0)) != 1.0 or seed.get("from") != sig.get("target")):
+        return None
+    t = seed.get("target_pct") or {}
+    if t.get("node") == "number":
+        lit, ref = float(t["value"]), None
+    elif t.get("node") == "control_ref":
+        lit, ref = None, _bare(t["target"])
+    else:
+        return None
+    return {"control": knob, "above": check["callee"] == "above", "pct": lit, "pct_control": ref}
+
+
+def design_sources(ir: dict) -> dict[str, list[dict | None]]:
+    """Per reward (key "" = top level), each check's `design_source`. Checks of
+    an `any_of` reward have none: there a saturated check is not a slack one."""
+    rewards = [("", ir.get("reward"))] + sorted((ir.get("reward_bundles") or {}).items())
+    out: dict[str, list[dict | None]] = {}
+    for key, r in rewards:
+        if not r:
+            continue
+        checks, combine = reward_checks(r.get("event"))
+        if not checks:
+            continue
+        out[key] = [design_source(c, ir) if combine == "all" else None for c in checks]
+    return out
+
+
 def trace_protocol(ir: dict) -> dict:
     """Every reward's checks with their traced knob/direction and feeding controls."""
     rewards = [("", ir.get("reward"))] + sorted((ir.get("reward_bundles") or {}).items())

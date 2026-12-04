@@ -48,3 +48,18 @@ def test_decimals_follow_round_to():
     assert [_decimals(x) for x in (None, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0)] == [2, 2, 2, 1, 1, 0, 0]
     # Digits come from how round_to is written, not from its magnitude.
     assert [_decimals(x) for x in (0.25, 0.125, 2.5, 1, 5, 10.0, 1e-05)] == [2, 3, 1, 0, 0, 0, 5]
+
+
+def test_balance_margin_is_emitted_only_when_declared():
+    from tests._autopilot_fixtures import two_band
+    on = compile_to_ir_json(two_band())
+    off = compile_to_ir_json(two_band(margin=""))
+    assert on.ir_json["autopilot"]["balance_margin"] == 0.1
+    assert "balance_margin" not in off.ir_json["autopilot"]
+    # Advice-only: no wire version bump either way, and the schema accepts it.
+    assert on.ir_json["refrain_ir_version"] == off.ir_json["refrain_ir_version"]
+    jsonschema.Draft202012Validator(SCHEMA).validate(on.ir_json)
+
+
+def test_existing_autopilot_ir_is_byte_identical():
+    assert "balance_margin" not in compile_to_ir_json(ap()).ir_json["autopilot"]

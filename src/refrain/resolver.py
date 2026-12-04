@@ -113,7 +113,7 @@ _AMP_ALLOWED_FIELDS: tuple[str, ...] = ("reference",)
 _EVIDENCE_LEVELS = ("established", "probable", "exploratory")
 _AP_SETTINGS = frozenset({
     "evidence", "citation", "rationale", "reviewed", "reward_target", "phases",
-    "watch", "between_moves", "equipment_settle", "tighten_first",
+    "watch", "between_moves", "equipment_settle", "tighten_first", "balance_margin",
 })
 
 # Per-control `autopilot = <strategy> { ... }` policies (SPEC §4.9.5).
@@ -2350,6 +2350,8 @@ class _Resolver:
             between_moves_ms=self._ap_duration(settings, "between_moves"),
             equipment_settle_ms=self._ap_duration(settings, "equipment_settle"),
             tighten_first=tighten,
+            balance_margin=(self._ap_percent(settings["balance_margin"], "autopilot.balance_margin")
+                            if "balance_margin" in settings else None),
             guards=tuple(guards),
             limiters=tuple(limiters),
             loc=loc,

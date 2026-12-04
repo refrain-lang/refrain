@@ -236,12 +236,12 @@ disagreement in a reward event is a genuine failure.
 
 Each row maps a fixture stem to the primitives and features it exercises.
 
-**Reach of this table: it is a guide, not an inventory.** It lists 16 of the 30
-bundles in `refrain-core/tests/fixtures/` (29 stems with their own `.ir.json`,
-plus `realistic_smr_setcontrol`, which replays `realistic_smr.ir.json`). The 14
-it does not describe are `advisor_ap`, `autopilot_alpha_theta`,
-`autopilot_staged`, `composite_smr_theta`, `micro_10_autocorr`,
-`micro_11_control_expr`, `micro_12_control_param_slots`,
+**Reach of this table: it is a guide, not an inventory.** It lists 17 of the 32
+bundles in `refrain-core/tests/fixtures/` (31 stems with their own `.ir.json`,
+plus `realistic_smr_setcontrol`, which replays `realistic_smr.ir.json`). The 15
+it does not describe are `advisor_ap`, `advisor_two_band`,
+`autopilot_alpha_theta`, `autopilot_staged`, `composite_smr_theta`,
+`micro_10_autocorr`, `micro_11_control_expr`, `micro_12_control_param_slots`,
 `micro_passthrough_identity`, `output_dwell_event`, `output_dwell_rearm`,
 `output_dwell_rearm_tunable`, `seed_exprpos`, `seed_run` and
 `seed_smr_baseline`. They are part of the corpus and a conforming runtime must
