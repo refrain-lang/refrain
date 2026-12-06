@@ -25,6 +25,7 @@ from ..ir import (
     IRRewardField,
     IRStreamRef,
     IRStringLit,
+    IRSwitch,
     IRThreshold,
     IRThresholdRef,
 )
@@ -360,6 +361,20 @@ def _derive_surface(d: IRDerive, ir: IRProtocol, j: dict) -> DeriveSurface:
 # ---------------------------------------------------------------------------
 
 
+def _at_defaults(ir: IRProtocol, expr):
+    """Pick a switch conditional's branch at its declared default, recursively.
+
+    A run-time switch (SPEC §4.9.6) starts the session in its default
+    position, so the fuzzer predicts the protocol a mode in that same position
+    would have folded to: the chosen branch is then read exactly as the folded
+    literal or control ref would have been. Anything else comes back as is."""
+    while isinstance(expr, IRSwitch):
+        ctrl = ir.controls.get(_strip_prefix(expr.cond.target))
+        on = bool(getattr(ctrl.default, "value", False)) if ctrl is not None else False
+        expr = expr.then_branch if on else expr.else_branch
+    return expr
+
+
 def _resolve_control_default(ir: IRProtocol, ref: IRControlRef) -> float | None:
     ctrl = ir.controls.get(_strip_prefix(ref.target))
     if ctrl is None or not isinstance(ctrl.default, IRNumberLit):
@@ -372,13 +387,13 @@ def _threshold_surface(t: IRThreshold, ir: IRProtocol) -> ThresholdSurface:
     kind = call.callee  # "absolute" | "percentile" | "dynamic"
     signal = _strip_prefix(t.signal)
     if kind == "absolute":
-        val = _first_positional(call)
+        val = _at_defaults(ir, _first_positional(call))
         absolute_uv = float(val.value) if isinstance(val, IRNumberLit) else None
         return ThresholdSurface(
             name=t.name, signal=signal, kind="absolute", absolute_uv=absolute_uv
         )
     if kind == "percentile":
-        target_expr = _arg(call, "target_pct")
+        target_expr = _at_defaults(ir, _arg(call, "target_pct"))
         if isinstance(target_expr, IRControlRef):
             target = _resolve_control_default(ir, target_expr)
         elif isinstance(target_expr, IRNumberLit):

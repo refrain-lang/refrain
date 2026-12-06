@@ -60,7 +60,15 @@ def controls_in(expr: Any, ir: dict) -> set[str]:
             return
         node = e.get("node")
         if node == "control_ref":
-            out.add(_bare(e["target"]))
+            name = _bare(e["target"])
+            computed = (ir.get("computed_controls") or {}).get(name)
+            if computed is not None:
+                # A computed control (IR-JSON 0.10) is the compiler's: what
+                # feeds this site is every declared control its expression
+                # reads, the switch included.
+                walk(computed.get("expr"))
+            else:
+                out.add(name)
         elif node == "stream_ref":
             t = e.get("target", "")
             if t.startswith("derive/") and t not in seen:
