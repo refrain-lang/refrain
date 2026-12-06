@@ -31,6 +31,7 @@ SCHEMA_BY_VERSION = {
     "0.4": SCHEMA_DIR / "ir-json-v0.4.schema.json",
     "0.5": SCHEMA_DIR / "ir-json-v0.5.schema.json",
     "0.6": SCHEMA_DIR / "ir-json-v0.6.schema.json",
+    "0.10": SCHEMA_DIR / "ir-json-v0.10.schema.json",
 }
 FIXTURES = REPO / "refrain-core" / "tests" / "fixtures"
 IR_JSON_FILES = sorted(FIXTURES.glob("*.ir.json"))
@@ -70,6 +71,13 @@ def test_corpus_covers_v06():
     # exercised — `micro_14_tolerance` is the fixture that exercises it.
     versions = {json.loads(p.read_text()).get("refrain_ir_version") for p in IR_JSON_FILES}
     assert "0.6" in versions, "no v0.6 golden vectors found (micro_14_tolerance missing?)"
+
+
+def test_corpus_covers_v010():
+    # `switch_guard` is the run-time switch vector: computed controls and a
+    # seed `live_when`, which only the v0.10 schema describes.
+    versions = {json.loads(p.read_text()).get("refrain_ir_version") for p in IR_JSON_FILES}
+    assert "0.10" in versions, "no v0.10 golden vectors found (switch_guard missing?)"
 
 
 @pytest.mark.parametrize("ir_path", IR_JSON_FILES, ids=lambda p: p.stem)
