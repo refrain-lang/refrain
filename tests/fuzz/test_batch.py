@@ -116,10 +116,15 @@ def test_batch_aggregates_multiple_paths(tmp_path, capsys):
     # "reward.event has no all_of/any_of condition" exactly as micro_13 does:
     # it is micro_13 with the other filter design, and like it declares only
     # `output { audio_gain = 0 }`. Skip bucket, `fuzzed` still 8.
+    # +1 total for switch_guard.refrain (the run-time switch golden-vector
+    # bench), which skips as "absolute threshold value did not resolve to a
+    # literal": its floor is `absolute(value: floor_on ? floor_uv : 0 uV)`,
+    # which at the default reads `floor_uv`, a control — the skip the same
+    # threshold folded by a mode gets. Skip bucket, `fuzzed` still 8.
     rc = main(["fuzz", "bench/protocols", "examples",
                "--library", "examples", "--max-scenarios", "2"])
     out = "".join(capsys.readouterr())
-    assert "coverage: fuzzed 8 / total 40" in out
+    assert "coverage: fuzzed 8 / total 41" in out
     # Inc1 splits the old generic "single-condition reward" skip into specific,
     # feature-mapped reasons (so the breakdown maps to later increments); the
     # multi-leaf control-absolute fixture adds its own feature-mapped skip.
