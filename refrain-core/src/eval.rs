@@ -931,10 +931,15 @@ struct SeedLatch {
     /// control: the session's output is muted for the rest of its life, so
     /// nothing may re-measure the control afterwards and nothing may rewrite
     /// the `insufficient_samples` status a host reads to explain the silence.
-    /// Per latch rather than reusing the evaluator-wide `seed_failed`, because
-    /// the terminal state belongs to the control that failed, not the session.
+    /// Kept per latch, because the terminal state belongs to the control that
+    /// failed, not the session; whether it mutes is `seed_mute()`'s call.
     /// Mirrors `_SeedLatch.failed_closed`.
     failed_closed: bool,
+    /// When this latch's failure mutes the output (IR-JSON 0.10): a boolean
+    /// expression over switch controls, `None` = always. A failed seed mutes
+    /// only while its control is read, so a guard switched off does not
+    /// silence the session. Mirrors `_SeedLatch.live_when`.
+    live_when: Option<Expr>,
 }
 
 /// A control range bound as a plain number, or `None` when there isn't one.
@@ -1091,9 +1096,17 @@ pub struct Evaluator {
     /// after they fire, in control-name order. Empty — so the per-chunk
     /// ingestion is skipped outright — for every protocol with no `reseed`.
     reseed_ingest: Vec<usize>,
-    /// Set for the rest of the session once any latch fails closed
-    /// (insufficient warmup samples) — mutes output regardless of phase.
-    seed_failed: bool,
+    /// Computed controls (IR-JSON 0.10) in document order. Empty for every
+    /// earlier document, which keeps their `apply_control_value` unchanged.
+    computed: Vec<CompiledComputed>,
+    /// Current value of every declared control a computed control or a seed
+    /// `live_when` reads (`control/<name>` -> value; a switch is 1.0/0.0).
+    /// The bound stages keep their own cells; this table is only what the
+    /// computed expressions are re-evaluated against.
+    control_values: HashMap<String, f64>,
+    /// Bare names of the declared `boolean` controls: `set_control` accepts
+    /// exactly 0.0 (off) or 1.0 (on) for these.
+    boolean_controls: std::collections::HashSet<String>,
     /// Protocol autopilot advisor (SPEC §7.10), fed once per chunk from
     /// `eval_chunk`. Inert (always `not_training_phase`/`observing`-style
     /// holds) for protocols with no `autopilot` declarations.
@@ -1332,7 +1345,32 @@ impl Evaluator {
                 fresh: 0,
                 history: Vec::new(),
                 failed_closed: false,
+                live_when: seed.live_when.clone(),
             });
+        }
+
+        // Computed controls (IR-JSON 0.10) and the value table they read. The
+        // table is seeded from the `default` each `control_ref` leaf carries,
+        // which is the value every bound stage starts at too.
+        let mut control_values: HashMap<String, f64> = HashMap::new();
+        let computed: Vec<CompiledComputed> = p
+            .computed_controls
+            .iter()
+            .map(|(bare_name, decl)| {
+                let mut reads = Vec::new();
+                collect_control_refs(&decl.expr, &mut reads, &mut control_values);
+                CompiledComputed {
+                    target: format!("control/{bare_name}"),
+                    expr: decl.expr.clone(),
+                    reads,
+                    value: decl.default,
+                }
+            })
+            .collect();
+        for latch in seed_latches.iter() {
+            if let Some(e) = &latch.live_when {
+                collect_control_refs(e, &mut Vec::new(), &mut control_values);
+            }
         }
 
         // Block-boundary re-seeding (spec §4.13), baked once: the control set
@@ -1389,7 +1427,14 @@ impl Evaluator {
             seed_latches,
             reseed_controls,
             reseed_ingest,
-            seed_failed: false,
+            computed,
+            control_values,
+            boolean_controls: p
+                .controls
+                .iter()
+                .filter(|(_, c)| c.type_kind == "boolean")
+                .map(|(n, _)| n.clone())
+                .collect(),
             advisor: Advisor::new(p, sample_rate_hz),
         }
     }
@@ -1488,6 +1533,16 @@ impl Evaluator {
         // host-facing change with no new declaration present. Mirrors the same
         // condition in `Evaluator.set_control`.
         let target = format!("control/{name}");
+        if self.declared_controls.contains(&target)
+            && self.boolean_controls.contains(name)
+            && value != 0.0
+            && value != 1.0
+        {
+            return Err(format!(
+                "control {name:?} is an on/off switch: set it to 1.0 (on) or 0.0 (off), \
+                 got {value}"
+            ));
+        }
         let reseeding = self.reseed_controls.contains(name);
         if let Some(latch) =
             self.seed_latches.iter_mut().find(|l| l.control_target == target)
@@ -1519,7 +1574,54 @@ impl Evaluator {
                 ctrl.apply(value);
             }
         }
+        self.recompute_dependents(&target, value);
         Ok(())
+    }
+
+    /// After declared control `target` changes, re-evaluate every computed
+    /// control that reads it and route each new value to its bound stages
+    /// through the same `Control` bindings — with no seed-latch disarm and no
+    /// advisor note, since a computed control is nobody's setting. A value that
+    /// did not change is not routed, so retuning a guard's level while its
+    /// switch is off touches nothing (a `hold_for` binding would otherwise
+    /// restart). Mirrors `Evaluator._apply_control`.
+    fn recompute_dependents(&mut self, target: &str, value: f64) {
+        if self.computed.is_empty() && self.control_values.is_empty() {
+            return;
+        }
+        if let Some(slot) = self.control_values.get_mut(target) {
+            *slot = value;
+        } else {
+            return;
+        }
+        for i in 0..self.computed.len() {
+            if !self.computed[i].reads.iter().any(|r| r == target) {
+                continue;
+            }
+            let new = eval_scalar(&self.computed[i].expr, &self.control_values);
+            if new == self.computed[i].value {
+                continue;
+            }
+            self.computed[i].value = new;
+            if let Some(bindings) = self.controls.get(&self.computed[i].target) {
+                for ctrl in bindings {
+                    ctrl.apply(new);
+                }
+            }
+        }
+    }
+
+    /// True while some seed latch has failed closed AND its control is read in
+    /// the current switch positions (`live_when`, absent = always). Replaces
+    /// the old session-wide `seed_failed` flag: flipping a switch on after its
+    /// guard's seed failed mutes from then; flipping it off releases.
+    fn seed_mute(&self) -> bool {
+        self.seed_latches.iter().any(|l| {
+            l.failed_closed
+                && l.live_when
+                    .as_ref()
+                    .is_none_or(|e| eval_scalar(e, &self.control_values) != 0.0)
+        })
     }
 
     /// `eval_.Evaluator.start`: enter `warmup` (or directly `run` if the
@@ -1805,7 +1907,7 @@ impl Evaluator {
             if !self.reseed_controls.is_empty() {
                 self.step_reseeds();
             }
-            if self.seed_failed {
+            if self.seed_mute() {
                 mutes_output = true;
             }
         }
@@ -2337,8 +2439,8 @@ impl Evaluator {
     /// writes it through `apply_control_value` (never `set_control`, so the
     /// seed's own write can't self-disarm it), and holds from then on. An
     /// incomplete window (`n_eff < window_samples`) fails closed: status ->
-    /// `insufficient_samples`, `self.seed_failed` stays set for the rest of
-    /// the session (§2.6).
+    /// `insufficient_samples`, `failed_closed` stays set for the rest of the
+    /// session and `seed_mute()` mutes while the control is read (§2.6).
     ///
     /// Borrow-safe by construction: every `self.*` read this needs is hoisted
     /// into a local BEFORE the `iter_mut()` loop over `seed_latches`, and the
@@ -2350,7 +2452,6 @@ impl Evaluator {
         let warmup = self.state == State::Warmup;
         let sample_rate_hz = self.sample_rate_hz;
         let mut writes: Vec<(String, f64)> = Vec::new();
-        let mut any_failed = false;
         for latch in self.seed_latches.iter_mut() {
             if !latch.armed {
                 continue;
@@ -2388,7 +2489,6 @@ impl Evaluator {
             if n < latch.window_samples {
                 latch.status = SeedStatus::InsufficientSamples;
                 latch.failed_closed = true;
-                any_failed = true; // set self.seed_failed after the loop
                 latch.history.push(SeedHistoryEntry {
                     at_time_s: t0_s,
                     old_value: replaced,
@@ -2445,9 +2545,8 @@ impl Evaluator {
             latch.fresh = 0;
             writes.push((latch.control_name.clone(), value));
         }
-        if any_failed {
-            self.seed_failed = true;
-        }
+        // A failed latch mutes through `seed_mute()`, which reads each
+        // latch's `failed_closed` and `live_when` afresh every chunk.
         for (name, value) in writes {
             let _ = self.apply_control_value(&name, value); // NOT set_control -> no self-disarm
             // "seed" is a fixed literal here (a baseline-seed write, never
@@ -2877,8 +2976,8 @@ impl Evaluator {
         let (env, muted, outs) = self.eval_chunk(chunk);
         // Baseline seeding (§2.6): a fail-closed latch mutes output for the
         // REST of the session, not just the phase — fold it in after
-        // `eval_chunk` (which is what actually sets `seed_failed`).
-        suppress_output |= self.seed_failed;
+        // `eval_chunk` (which is what actually fails a latch closed).
+        suppress_output |= self.seed_mute();
 
         // Clone outs for stream coercion so we can still iterate outs below
         // in IR declaration order for event emission. No second eval_chunk =
@@ -2987,6 +3086,72 @@ fn order_derives(p: &Protocol, ctx: &mut BuildCtx) -> Vec<(String, CNode)> {
 }
 
 // --- Compilation helpers --------------------------------------------------
+
+/// One computed control (IR-JSON 0.10): its `control/@N` target, the
+/// expression over declared controls, the declared targets it reads, and its
+/// current value (last routed).
+struct CompiledComputed {
+    target: String,
+    expr: Expr,
+    reads: Vec<String>,
+    value: f64,
+}
+
+/// Record every `control_ref` target in `e` (first-appearance order, no
+/// duplicates) and seed `values` with each leaf's baked default.
+fn collect_control_refs(e: &Expr, reads: &mut Vec<String>, values: &mut HashMap<String, f64>) {
+    match e {
+        Expr::ControlRef { target, default } => {
+            if !reads.contains(target) {
+                reads.push(target.clone());
+            }
+            values.entry(target.clone()).or_insert(*default);
+        }
+        Expr::Binop { left, right, .. } => {
+            collect_control_refs(left, reads, values);
+            collect_control_refs(right, reads, values);
+        }
+        Expr::Conditional { cond, then, els } => {
+            collect_control_refs(cond, reads, values);
+            collect_control_refs(then, reads, values);
+            collect_control_refs(els, reads, values);
+        }
+        _ => {}
+    }
+}
+
+/// Scalar value of a computed control's expression or a seed `live_when`
+/// against the current control table. Mirrors `control_expr.evaluate`:
+/// booleans are 1.0/0.0, a conditional takes `then` when its condition is
+/// non-zero, and a non-finite quotient is 0.0 (as `apply_binop`'s `/`).
+fn eval_scalar(e: &Expr, values: &HashMap<String, f64>) -> f64 {
+    match e {
+        Expr::Number { value } => *value,
+        Expr::Bool { value } => bool_f(*value),
+        Expr::ControlRef { target, default } => *values.get(target).unwrap_or(default),
+        Expr::Conditional { cond, then, els } => {
+            if eval_scalar(cond, values) != 0.0 {
+                eval_scalar(then, values)
+            } else {
+                eval_scalar(els, values)
+            }
+        }
+        Expr::Binop { op, left, right } => {
+            let (x, y) = (eval_scalar(left, values), eval_scalar(right, values));
+            match op.as_str() {
+                "+" => x + y,
+                "-" => x - y,
+                "*" => x * y,
+                "/" => {
+                    let q = x / y;
+                    if q.is_finite() { q } else { 0.0 }
+                }
+                other => panic!("computed control: unsupported operator {other:?}"),
+            }
+        }
+        other => panic!("computed control: unsupported node {other:?}"),
+    }
+}
 
 fn bare(canonical: &str) -> String {
     canonical.split_once('/').map(|(_, n)| n).unwrap_or(canonical).to_string()
