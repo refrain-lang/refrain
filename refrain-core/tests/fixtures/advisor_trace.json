@@ -438,5 +438,42 @@
   "bundles": {},
   "check_controls": [],
   "inhibit_controls": []
+ },
+ "switch_guard.ir.json": {
+  "bundles": {
+   "": {
+    "combine": "all",
+    "checks": [
+     {
+      "name": null,
+      "knob": null,
+      "higher_is": null,
+      "controls": [
+       "smr_pct",
+       "strict"
+      ]
+     },
+     {
+      "name": null,
+      "knob": null,
+      "higher_is": null,
+      "controls": [
+       "floor_on",
+       "floor_uv"
+      ]
+     }
+    ]
+   }
+  },
+  "check_controls": [
+   "floor_on",
+   "floor_uv",
+   "smr_pct",
+   "strict"
+  ],
+  "inhibit_controls": [
+   "emg_limit_uv",
+   "muscle_guard"
+  ]
  }
 }

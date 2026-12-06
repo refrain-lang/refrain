@@ -1,0 +1,108 @@
+// switch_guard.refrain
+// The golden vector for run-time switches (IR-JSON 0.10, SPEC §4.9.6): one
+// compiled document whose guards a host turns on and off mid-session.
+//
+// Every switchable site the language has is here once:
+//
+//   - an inhibit's `absolute(value:)` behind `muscle_guard`, over a SEEDED
+//     control — the seed therefore carries a `live_when`, and a failed seed
+//     mutes the session only while the guard is on;
+//   - a threshold block's `absolute(value:)` behind `floor_on`;
+//   - a `percentile(target_pct:)` whose branches are arithmetic over a
+//     control (`strict ? smr_pct + 10 : smr_pct`);
+//   - a stream-formula operand behind `boost` (`"smr" / (boost ? gain : 1)`).
+//
+// `muscle_guard` and `floor_on` start on, `strict` and `boost` off, so the
+// static run exercises both positions. `gen_fixtures.py` also replays a flip
+// schedule (`switch_guard_flip.*`): the guard goes off before the first
+// clench and back on before the second, the guard's own level is retuned
+// while it is off, and `strict` and `boost` come on late. The Rust
+// `switch.rs` test replays the same schedule.
+//
+// Generated with `skip_warmup=False` (docs/CONFORMANCE.md names this stem
+// among the exceptions) so the seed fires, over the same broadband noise plus
+// two 70 Hz clenches as `seed_scale_emg`.
+protocol "switch_guard" {
+  meta {
+    version     = "1.0.0"
+    evidence    = "clinical"
+    description = "Run-time on/off guards in one compiled document"
+  }
+
+  requires {
+    sample_rate = ">= 256 Hz"
+    channels    = ["Cz"]
+  }
+
+  input "raw" { montage = passthrough() }
+
+  derive "emg_power" {
+    formula = bandpower(input: "raw", band: (50 Hz, 100 Hz), window: 100 ms)
+  }
+
+  derive "emg_envelope" {
+    from = "emg_power"
+    pipeline = [ sqrt() ]
+  }
+
+  derive "smr" {
+    from = "raw"
+    pipeline = [ bandpass(band: (12 Hz, 15 Hz), order: 4), hilbert(), magnitude() ]
+  }
+
+  // A formula operand behind a switch: with `boost` off this is `"smr" / 1`.
+  derive "smr_rel" { formula = "smr" / (boost ? boost_gain : 1) }
+
+  threshold "smr_t" {
+    signal = "smr"
+    type   = percentile(target_pct: strict ? smr_pct + 10 : smr_pct, window: 2 s)
+  }
+
+  // Off is a floor of 0 uV, which an envelope never sits below.
+  threshold "floor_t" {
+    signal = "smr"
+    type   = absolute(value: floor_on ? floor_uv : 0 uV)
+  }
+
+  controls {
+    muscle_guard = boolean { default = true;  label = "Muscle guard";      live_tunable = true }
+    floor_on     = boolean { default = true;  label = "Amplitude floor";   live_tunable = true }
+    strict       = boolean { default = false; label = "Strict target";     live_tunable = true }
+    boost        = boolean { default = false; label = "Feedback boost";    live_tunable = true }
+    emg_limit_uv = voltage {
+      default = 12 uV
+      range   = (1 uV, 100 uV)
+      label   = "Muscle limit (seeded at warm-up)"
+      live_tunable = true
+      seed = percentile { from = "emg_envelope"; window = 2 s; target_pct = 50; scale = 3.0 }
+    }
+    floor_uv   = voltage { default = 1 uV; range = (0 uV, 20 uV); label = "Floor"; live_tunable = true }
+    smr_pct    = percent { default = 60; range = (40, 85); label = "SMR target"; live_tunable = true }
+    boost_gain = number  { default = 0.5; range = (0.25, 1); label = "Boost divisor"; live_tunable = true }
+  }
+
+  inhibit "emg" {
+    metric    = rectify("emg_envelope")
+    threshold = absolute(value: muscle_guard ? emg_limit_uv : 1000000000 uV)
+    action    = mute(release: 350 ms)
+    kind      = "artifact"
+  }
+
+  reward {
+    event = dwell(
+      condition: all_of([ above("smr", "smr_t"), above("smr", "floor_t") ]),
+      duration: 250 ms
+    )
+    continuous = sigmoid("smr_rel" / "smr_t", midpoint: 1.0, steepness: 3)
+  }
+
+  output {
+    audio_chime = reward.event
+    audio_gain  = reward.event.holds ? reward.continuous : 0
+  }
+
+  session { phases = [
+    phase { name = "warmup"; duration = 3 s; output_muted = true },
+    phase { name = "run";    mode = open }
+  ] }
+}

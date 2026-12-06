@@ -120,5 +120,11 @@
  "seed_exprpos.ir.json": {},
  "seed_run.ir.json": {},
  "seed_scale_emg.ir.json": {},
- "seed_smr_baseline.ir.json": {}
+ "seed_smr_baseline.ir.json": {},
+ "switch_guard.ir.json": {
+  "": [
+   null,
+   null
+  ]
+ }
 }

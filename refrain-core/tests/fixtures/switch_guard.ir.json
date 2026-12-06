@@ -1,0 +1,1427 @@
+{
+  "refrain_ir_version": "0.10",
+  "name": "switch_guard",
+  "extends": null,
+  "sample_rate_hz": 256.0,
+  "channels": [
+    "Cz"
+  ],
+  "requires": {
+    "coupling": null,
+    "sample_rate_min_hz": 256,
+    "sample_rate_chosen_hz": 256,
+    "channels": [
+      "Cz"
+    ],
+    "impedance": "not_required",
+    "markers": "not_required"
+  },
+  "meta": {
+    "version": {
+      "node": "string",
+      "value": "1.0.0"
+    },
+    "evidence": {
+      "node": "string",
+      "value": "clinical"
+    },
+    "description": {
+      "node": "string",
+      "value": "Run-time on/off guards in one compiled document"
+    }
+  },
+  "inputs": {
+    "raw": {
+      "canonical_name": "input/raw",
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "montage": {
+        "node": "call",
+        "callee": "passthrough",
+        "args": [],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      }
+    }
+  },
+  "derives": {
+    "emg_power": {
+      "canonical_name": "derive/emg_power",
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 2
+        },
+        "vector_size": null
+      },
+      "expression": {
+        "node": "call",
+        "callee": "bandpower",
+        "args": [
+          {
+            "name": "input",
+            "value": {
+              "node": "stream_ref",
+              "target": "input/raw",
+              "stream_type": {
+                "value_kind": "scalar",
+                "dimensions": {
+                  "time": 0,
+                  "voltage": 1
+                },
+                "vector_size": null
+              }
+            }
+          },
+          {
+            "name": "band",
+            "value": {
+              "node": "tuple",
+              "elements": [
+                {
+                  "node": "number",
+                  "value": 50.0,
+                  "dims": {
+                    "time": -1,
+                    "voltage": 0
+                  },
+                  "unit": "Hz"
+                },
+                {
+                  "node": "number",
+                  "value": 100.0,
+                  "dims": {
+                    "time": -1,
+                    "voltage": 0
+                  },
+                  "unit": "Hz"
+                }
+              ]
+            }
+          },
+          {
+            "name": "window",
+            "value": {
+              "node": "number",
+              "value": 100.0,
+              "dims": {
+                "time": 1,
+                "voltage": 0
+              },
+              "unit": "ms"
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 2
+          },
+          "vector_size": null
+        },
+        "coeffs": {
+          "sos": [
+            [
+              0.04321755847044346,
+              -0.08643511694088692,
+              0.04321755847044346,
+              1.0,
+              -0.031991330203778715,
+              0.21603740406045052
+            ],
+            [
+              1.0,
+              2.0,
+              1.0,
+              1.0,
+              0.8019803166220538,
+              0.3221256580393822
+            ],
+            [
+              1.0,
+              -2.0,
+              1.0,
+              1.0,
+              -0.5074808804876136,
+              0.6376437740644977
+            ],
+            [
+              1.0,
+              2.0,
+              1.0,
+              1.0,
+              1.321502340349066,
+              0.7374799860492764
+            ]
+          ],
+          "window_samples": 26
+        }
+      },
+      "upstream": [
+        "input/raw"
+      ]
+    },
+    "emg_envelope": {
+      "canonical_name": "derive/emg_envelope",
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "expression": {
+        "node": "call",
+        "callee": "sqrt",
+        "args": [
+          {
+            "name": null,
+            "value": {
+              "node": "stream_ref",
+              "target": "derive/emg_power",
+              "stream_type": {
+                "value_kind": "scalar",
+                "dimensions": {
+                  "time": 0,
+                  "voltage": 2
+                },
+                "vector_size": null
+              }
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "upstream": [
+        "derive/emg_power"
+      ]
+    },
+    "smr": {
+      "canonical_name": "derive/smr",
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "expression": {
+        "node": "call",
+        "callee": "magnitude",
+        "args": [
+          {
+            "name": null,
+            "value": {
+              "node": "call",
+              "callee": "hilbert",
+              "args": [
+                {
+                  "name": null,
+                  "value": {
+                    "node": "call",
+                    "callee": "bandpass",
+                    "args": [
+                      {
+                        "name": null,
+                        "value": {
+                          "node": "stream_ref",
+                          "target": "input/raw",
+                          "stream_type": {
+                            "value_kind": "scalar",
+                            "dimensions": {
+                              "time": 0,
+                              "voltage": 1
+                            },
+                            "vector_size": null
+                          }
+                        }
+                      },
+                      {
+                        "name": "band",
+                        "value": {
+                          "node": "tuple",
+                          "elements": [
+                            {
+                              "node": "number",
+                              "value": 12.0,
+                              "dims": {
+                                "time": -1,
+                                "voltage": 0
+                              },
+                              "unit": "Hz"
+                            },
+                            {
+                              "node": "number",
+                              "value": 15.0,
+                              "dims": {
+                                "time": -1,
+                                "voltage": 0
+                              },
+                              "unit": "Hz"
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "name": "order",
+                        "value": {
+                          "node": "number",
+                          "value": 4.0,
+                          "dims": {
+                            "time": 0,
+                            "voltage": 0
+                          },
+                          "unit": null
+                        }
+                      }
+                    ],
+                    "stream_type": {
+                      "value_kind": "scalar",
+                      "dimensions": {
+                        "time": 0,
+                        "voltage": 1
+                      },
+                      "vector_size": null
+                    },
+                    "coeffs": {
+                      "sos": [
+                        [
+                          1.6715446089233602e-06,
+                          3.3430892178467204e-06,
+                          1.6715446089233602e-06,
+                          1.0,
+                          -1.8185096561303429,
+                          0.9315627107642395
+                        ],
+                        [
+                          1.0,
+                          2.0,
+                          1.0,
+                          1.0,
+                          -1.8412452919491165,
+                          0.9368353820975004
+                        ],
+                        [
+                          1.0,
+                          -2.0,
+                          1.0,
+                          1.0,
+                          -1.839707340181905,
+                          0.9695237593944186
+                        ],
+                        [
+                          1.0,
+                          -2.0,
+                          1.0,
+                          1.0,
+                          -1.8884806674118457,
+                          0.974950612677361
+                        ]
+                      ]
+                    }
+                  }
+                }
+              ],
+              "stream_type": {
+                "value_kind": "complex",
+                "dimensions": {
+                  "time": 0,
+                  "voltage": 1
+                },
+                "vector_size": null
+              },
+              "coeffs": {
+                "fir_taps": [
+                  0.0,
+                  -0.0016883777730945177,
+                  0.0,
+                  -0.0021910135612077217,
+                  0.0,
+                  -0.0031669763104787965,
+                  0.0,
+                  -0.004696094288160902,
+                  0.0,
+                  -0.006869378927253657,
+                  0.0,
+                  -0.009796593083986657,
+                  0.0,
+                  -0.013619275426681525,
+                  0.0,
+                  -0.01853357872227764,
+                  0.0,
+                  -0.024831901058551206,
+                  0.0,
+                  -0.03298331700384915,
+                  0.0,
+                  -0.043801899944842564,
+                  0.0,
+                  -0.058839293203350435,
+                  0.0,
+                  -0.08144957099328076,
+                  0.0,
+                  -0.1204081987548121,
+                  0.0,
+                  -0.20800332029398802,
+                  0.0,
+                  -0.6352096431910579,
+                  0.0,
+                  0.6352096431910579,
+                  0.0,
+                  0.20800332029398802,
+                  0.0,
+                  0.1204081987548121,
+                  0.0,
+                  0.08144957099328076,
+                  0.0,
+                  0.058839293203350435,
+                  0.0,
+                  0.043801899944842564,
+                  0.0,
+                  0.03298331700384915,
+                  0.0,
+                  0.024831901058551206,
+                  0.0,
+                  0.01853357872227764,
+                  0.0,
+                  0.013619275426681525,
+                  0.0,
+                  0.009796593083986657,
+                  0.0,
+                  0.006869378927253657,
+                  0.0,
+                  0.004696094288160902,
+                  0.0,
+                  0.0031669763104787965,
+                  0.0,
+                  0.0021910135612077217,
+                  0.0,
+                  0.0016883777730945177,
+                  0.0
+                ],
+                "group_delay": 32
+              }
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "upstream": [
+        "input/raw"
+      ]
+    },
+    "smr_rel": {
+      "canonical_name": "derive/smr_rel",
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "expression": {
+        "node": "binop",
+        "op": "/",
+        "left": {
+          "node": "stream_ref",
+          "target": "derive/smr",
+          "stream_type": {
+            "value_kind": "scalar",
+            "dimensions": {
+              "time": 0,
+              "voltage": 1
+            },
+            "vector_size": null
+          }
+        },
+        "right": {
+          "node": "control_ref",
+          "target": "control/@0",
+          "default": 1.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          }
+        },
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "upstream": [
+        "control/boost",
+        "control/boost_gain",
+        "derive/smr"
+      ]
+    }
+  },
+  "thresholds": {
+    "smr_t": {
+      "canonical_name": "threshold/smr_t",
+      "signal": "derive/smr",
+      "threshold_call": {
+        "node": "call",
+        "callee": "percentile",
+        "args": [
+          {
+            "name": "target_pct",
+            "value": {
+              "node": "control_ref",
+              "target": "control/@1",
+              "default": 60.0,
+              "dims": {
+                "time": 0,
+                "voltage": 0
+              }
+            }
+          },
+          {
+            "name": "window",
+            "value": {
+              "node": "number",
+              "value": 2.0,
+              "dims": {
+                "time": 1,
+                "voltage": 0
+              },
+              "unit": "s"
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        },
+        "coeffs": {
+          "window_samples": 512
+        }
+      },
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "live_tunable": false
+    },
+    "floor_t": {
+      "canonical_name": "threshold/floor_t",
+      "signal": "derive/smr",
+      "threshold_call": {
+        "node": "call",
+        "callee": "absolute",
+        "args": [
+          {
+            "name": "value",
+            "value": {
+              "node": "control_ref",
+              "target": "control/@2",
+              "default": 1.0,
+              "dims": {
+                "time": 0,
+                "voltage": 1
+              }
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 1
+        },
+        "vector_size": null
+      },
+      "live_tunable": false
+    }
+  },
+  "inhibits": {
+    "emg": {
+      "canonical_name": "inhibit/emg",
+      "metric": {
+        "node": "call",
+        "callee": "rectify",
+        "args": [
+          {
+            "name": null,
+            "value": {
+              "node": "stream_ref",
+              "target": "derive/emg_envelope",
+              "stream_type": {
+                "value_kind": "scalar",
+                "dimensions": {
+                  "time": 0,
+                  "voltage": 1
+                },
+                "vector_size": null
+              }
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "threshold": {
+        "node": "call",
+        "callee": "absolute",
+        "args": [
+          {
+            "name": "value",
+            "value": {
+              "node": "control_ref",
+              "target": "control/@3",
+              "default": 12.0,
+              "dims": {
+                "time": 0,
+                "voltage": 1
+              }
+            }
+          }
+        ],
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "action_kind": "mute",
+      "action_release_ms": 350.0,
+      "final": false,
+      "kind": "artifact"
+    }
+  },
+  "reward": {
+    "continuous": {
+      "node": "call",
+      "callee": "sigmoid",
+      "args": [
+        {
+          "name": null,
+          "value": {
+            "node": "binop",
+            "op": "/",
+            "left": {
+              "node": "stream_ref",
+              "target": "derive/smr_rel",
+              "stream_type": {
+                "value_kind": "scalar",
+                "dimensions": {
+                  "time": 0,
+                  "voltage": 1
+                },
+                "vector_size": null
+              }
+            },
+            "right": {
+              "node": "threshold_ref",
+              "target": "threshold/smr_t",
+              "stream_type": {
+                "value_kind": "scalar",
+                "dimensions": {
+                  "time": 0,
+                  "voltage": 1
+                },
+                "vector_size": null
+              }
+            },
+            "stream_type": {
+              "value_kind": "scalar",
+              "dimensions": {
+                "time": 0,
+                "voltage": 0
+              },
+              "vector_size": null
+            }
+          }
+        },
+        {
+          "name": "midpoint",
+          "value": {
+            "node": "number",
+            "value": 1.0,
+            "dims": {
+              "time": 0,
+              "voltage": 0
+            },
+            "unit": null
+          }
+        },
+        {
+          "name": "steepness",
+          "value": {
+            "node": "number",
+            "value": 3.0,
+            "dims": {
+              "time": 0,
+              "voltage": 0
+            },
+            "unit": null
+          }
+        }
+      ],
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 0
+        },
+        "vector_size": null
+      }
+    },
+    "event": {
+      "node": "call",
+      "callee": "dwell",
+      "args": [
+        {
+          "name": "condition",
+          "value": {
+            "node": "call",
+            "callee": "all_of",
+            "args": [
+              {
+                "name": null,
+                "value": {
+                  "node": "array",
+                  "elements": [
+                    {
+                      "node": "call",
+                      "callee": "above",
+                      "args": [
+                        {
+                          "name": null,
+                          "value": {
+                            "node": "stream_ref",
+                            "target": "derive/smr",
+                            "stream_type": {
+                              "value_kind": "scalar",
+                              "dimensions": {
+                                "time": 0,
+                                "voltage": 1
+                              },
+                              "vector_size": null
+                            }
+                          }
+                        },
+                        {
+                          "name": null,
+                          "value": {
+                            "node": "threshold_ref",
+                            "target": "threshold/smr_t",
+                            "stream_type": {
+                              "value_kind": "scalar",
+                              "dimensions": {
+                                "time": 0,
+                                "voltage": 1
+                              },
+                              "vector_size": null
+                            }
+                          }
+                        }
+                      ],
+                      "stream_type": {
+                        "value_kind": "boolean",
+                        "dimensions": {
+                          "time": 0,
+                          "voltage": 0
+                        },
+                        "vector_size": null
+                      }
+                    },
+                    {
+                      "node": "call",
+                      "callee": "above",
+                      "args": [
+                        {
+                          "name": null,
+                          "value": {
+                            "node": "stream_ref",
+                            "target": "derive/smr",
+                            "stream_type": {
+                              "value_kind": "scalar",
+                              "dimensions": {
+                                "time": 0,
+                                "voltage": 1
+                              },
+                              "vector_size": null
+                            }
+                          }
+                        },
+                        {
+                          "name": null,
+                          "value": {
+                            "node": "threshold_ref",
+                            "target": "threshold/floor_t",
+                            "stream_type": {
+                              "value_kind": "scalar",
+                              "dimensions": {
+                                "time": 0,
+                                "voltage": 1
+                              },
+                              "vector_size": null
+                            }
+                          }
+                        }
+                      ],
+                      "stream_type": {
+                        "value_kind": "boolean",
+                        "dimensions": {
+                          "time": 0,
+                          "voltage": 0
+                        },
+                        "vector_size": null
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            "stream_type": {
+              "value_kind": "boolean",
+              "dimensions": {
+                "time": 0,
+                "voltage": 0
+              },
+              "vector_size": null
+            }
+          }
+        },
+        {
+          "name": "duration",
+          "value": {
+            "node": "number",
+            "value": 250.0,
+            "dims": {
+              "time": 1,
+              "voltage": 0
+            },
+            "unit": "ms"
+          }
+        }
+      ],
+      "stream_type": {
+        "value_kind": "event",
+        "dimensions": {
+          "time": 0,
+          "voltage": 0
+        },
+        "vector_size": null
+      },
+      "coeffs": {
+        "dwell_samples": 64
+      }
+    },
+    "combine": "all",
+    "components": []
+  },
+  "output": {
+    "audio_chime": {
+      "node": "reward_field",
+      "field_path": "event",
+      "stream_type": {
+        "value_kind": "event",
+        "dimensions": {
+          "time": 0,
+          "voltage": 0
+        },
+        "vector_size": null
+      }
+    },
+    "audio_gain": {
+      "node": "conditional",
+      "cond": {
+        "node": "reward_field",
+        "field_path": "event.holds",
+        "stream_type": {
+          "value_kind": "boolean",
+          "dimensions": {
+            "time": 0,
+            "voltage": 0
+          },
+          "vector_size": null
+        }
+      },
+      "then": {
+        "node": "reward_field",
+        "field_path": "continuous",
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 0
+          },
+          "vector_size": null
+        }
+      },
+      "else": {
+        "node": "number",
+        "value": 0.0,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "stream_type": {
+        "value_kind": "scalar",
+        "dimensions": {
+          "time": 0,
+          "voltage": 0
+        },
+        "vector_size": null
+      }
+    }
+  },
+  "controls": {
+    "muscle_guard": {
+      "canonical_name": "control/muscle_guard",
+      "type_kind": "boolean",
+      "dims": {
+        "time": 0,
+        "voltage": 0
+      },
+      "default": {
+        "node": "bool",
+        "value": true
+      },
+      "range_low": null,
+      "range_high": null,
+      "log_scale": false,
+      "label": "Muscle guard",
+      "live_tunable": true,
+      "tune_strategy": null
+    },
+    "floor_on": {
+      "canonical_name": "control/floor_on",
+      "type_kind": "boolean",
+      "dims": {
+        "time": 0,
+        "voltage": 0
+      },
+      "default": {
+        "node": "bool",
+        "value": true
+      },
+      "range_low": null,
+      "range_high": null,
+      "log_scale": false,
+      "label": "Amplitude floor",
+      "live_tunable": true,
+      "tune_strategy": null
+    },
+    "strict": {
+      "canonical_name": "control/strict",
+      "type_kind": "boolean",
+      "dims": {
+        "time": 0,
+        "voltage": 0
+      },
+      "default": {
+        "node": "bool",
+        "value": false
+      },
+      "range_low": null,
+      "range_high": null,
+      "log_scale": false,
+      "label": "Strict target",
+      "live_tunable": true,
+      "tune_strategy": null
+    },
+    "boost": {
+      "canonical_name": "control/boost",
+      "type_kind": "boolean",
+      "dims": {
+        "time": 0,
+        "voltage": 0
+      },
+      "default": {
+        "node": "bool",
+        "value": false
+      },
+      "range_low": null,
+      "range_high": null,
+      "log_scale": false,
+      "label": "Feedback boost",
+      "live_tunable": true,
+      "tune_strategy": null
+    },
+    "emg_limit_uv": {
+      "canonical_name": "control/emg_limit_uv",
+      "type_kind": "voltage",
+      "dims": {
+        "time": 0,
+        "voltage": 1
+      },
+      "default": {
+        "node": "number",
+        "value": 12.0,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "range_low": {
+        "node": "number",
+        "value": 1.0,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "range_high": {
+        "node": "number",
+        "value": 100.0,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "log_scale": false,
+      "label": "Muscle limit (seeded at warm-up)",
+      "live_tunable": true,
+      "tune_strategy": null,
+      "seed": {
+        "statistic": "percentile",
+        "from": "derive/emg_envelope",
+        "window_samples": 512,
+        "target_pct": {
+          "node": "number",
+          "value": 50.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          },
+          "unit": null
+        },
+        "scale": 3.0,
+        "live_when": {
+          "node": "control_ref",
+          "target": "control/muscle_guard",
+          "default": 1.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          }
+        }
+      }
+    },
+    "floor_uv": {
+      "canonical_name": "control/floor_uv",
+      "type_kind": "voltage",
+      "dims": {
+        "time": 0,
+        "voltage": 1
+      },
+      "default": {
+        "node": "number",
+        "value": 1.0,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "range_low": {
+        "node": "number",
+        "value": 0.0,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "range_high": {
+        "node": "number",
+        "value": 20.0,
+        "dims": {
+          "time": 0,
+          "voltage": 1
+        },
+        "unit": "uV"
+      },
+      "log_scale": false,
+      "label": "Floor",
+      "live_tunable": true,
+      "tune_strategy": null
+    },
+    "smr_pct": {
+      "canonical_name": "control/smr_pct",
+      "type_kind": "percent",
+      "dims": {
+        "time": 0,
+        "voltage": 0
+      },
+      "default": {
+        "node": "number",
+        "value": 60.0,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "range_low": {
+        "node": "number",
+        "value": 40.0,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "range_high": {
+        "node": "number",
+        "value": 85.0,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "log_scale": false,
+      "label": "SMR target",
+      "live_tunable": true,
+      "tune_strategy": null
+    },
+    "boost_gain": {
+      "canonical_name": "control/boost_gain",
+      "type_kind": "number",
+      "dims": {
+        "time": 0,
+        "voltage": 0
+      },
+      "default": {
+        "node": "number",
+        "value": 0.5,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "range_low": {
+        "node": "number",
+        "value": 0.25,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "range_high": {
+        "node": "number",
+        "value": 1.0,
+        "dims": {
+          "time": 0,
+          "voltage": 0
+        },
+        "unit": null
+      },
+      "log_scale": false,
+      "label": "Boost divisor",
+      "live_tunable": true,
+      "tune_strategy": null
+    }
+  },
+  "session": {
+    "phases": [
+      {
+        "name": "warmup",
+        "duration_ms": 3000.0,
+        "output_muted": true,
+        "mode": "timed",
+        "block": null
+      },
+      {
+        "name": "run",
+        "duration_ms": 0.0,
+        "output_muted": false,
+        "mode": "open",
+        "block": null
+      }
+    ]
+  },
+  "blocks": {},
+  "reward_bundles": {},
+  "topological_order": [
+    "control/muscle_guard",
+    "control/floor_on",
+    "control/strict",
+    "control/boost",
+    "control/emg_limit_uv",
+    "control/floor_uv",
+    "control/smr_pct",
+    "control/boost_gain",
+    "input/raw",
+    "derive/emg_power",
+    "derive/emg_envelope",
+    "derive/smr",
+    "derive/smr_rel",
+    "threshold/smr_t",
+    "threshold/floor_t",
+    "inhibit/emg"
+  ],
+  "computed_controls": {
+    "@0": {
+      "expr": {
+        "node": "conditional",
+        "cond": {
+          "node": "control_ref",
+          "target": "control/boost",
+          "default": 0.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          }
+        },
+        "then": {
+          "node": "control_ref",
+          "target": "control/boost_gain",
+          "default": 0.5,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          }
+        },
+        "else": {
+          "node": "number",
+          "value": 1.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          },
+          "unit": null
+        },
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 0
+          },
+          "vector_size": null
+        }
+      },
+      "default": 1.0,
+      "dims": {
+        "time": 0,
+        "voltage": 0
+      }
+    },
+    "@1": {
+      "expr": {
+        "node": "conditional",
+        "cond": {
+          "node": "control_ref",
+          "target": "control/strict",
+          "default": 0.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          }
+        },
+        "then": {
+          "node": "binop",
+          "op": "+",
+          "left": {
+            "node": "control_ref",
+            "target": "control/smr_pct",
+            "default": 60.0,
+            "dims": {
+              "time": 0,
+              "voltage": 0
+            }
+          },
+          "right": {
+            "node": "number",
+            "value": 10.0,
+            "dims": {
+              "time": 0,
+              "voltage": 0
+            },
+            "unit": null
+          },
+          "stream_type": {
+            "value_kind": "scalar",
+            "dimensions": {
+              "time": 0,
+              "voltage": 0
+            },
+            "vector_size": null
+          }
+        },
+        "else": {
+          "node": "control_ref",
+          "target": "control/smr_pct",
+          "default": 60.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          }
+        },
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 0
+          },
+          "vector_size": null
+        }
+      },
+      "default": 60.0,
+      "dims": {
+        "time": 0,
+        "voltage": 0
+      }
+    },
+    "@2": {
+      "expr": {
+        "node": "conditional",
+        "cond": {
+          "node": "control_ref",
+          "target": "control/floor_on",
+          "default": 1.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          }
+        },
+        "then": {
+          "node": "control_ref",
+          "target": "control/floor_uv",
+          "default": 1.0,
+          "dims": {
+            "time": 0,
+            "voltage": 1
+          }
+        },
+        "else": {
+          "node": "number",
+          "value": 0.0,
+          "dims": {
+            "time": 0,
+            "voltage": 1
+          },
+          "unit": "uV"
+        },
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "default": 1.0,
+      "dims": {
+        "time": 0,
+        "voltage": 1
+      }
+    },
+    "@3": {
+      "expr": {
+        "node": "conditional",
+        "cond": {
+          "node": "control_ref",
+          "target": "control/muscle_guard",
+          "default": 1.0,
+          "dims": {
+            "time": 0,
+            "voltage": 0
+          }
+        },
+        "then": {
+          "node": "control_ref",
+          "target": "control/emg_limit_uv",
+          "default": 12.0,
+          "dims": {
+            "time": 0,
+            "voltage": 1
+          }
+        },
+        "else": {
+          "node": "number",
+          "value": 1000000000.0,
+          "dims": {
+            "time": 0,
+            "voltage": 1
+          },
+          "unit": "uV"
+        },
+        "stream_type": {
+          "value_kind": "scalar",
+          "dimensions": {
+            "time": 0,
+            "voltage": 1
+          },
+          "vector_size": null
+        }
+      },
+      "default": 12.0,
+      "dims": {
+        "time": 0,
+        "voltage": 1
+      }
+    }
+  }
+}
