@@ -192,6 +192,9 @@ ir = resolve(protocol_ast, amp,
   control and its warmup-window check is skipped.
 - A value equal to the declared default compiles byte-identically to sending
   none.
+- A `boolean` switch takes `True`/`False` (JSON `true`/`false`) or exactly the
+  number `1`/`0`. It sets the position the session **starts** in; the switch
+  stays a run-time control either way (see "On/off switches" below).
 
 Refused settings raise `CompileSettingError` (a `ResolveError` subclass) with
 one `SettingIssue` per setting, all at once:
@@ -209,13 +212,43 @@ except CompileSettingError as e:
 |---|---|
 | `unknown` | No control of that name is declared. |
 | `out_of_range` | Outside the declared `range`; `allowed` is `(low, high)` in the control's unit. |
-| `wrong_type` | Not a number (strings, booleans, lists are refused). |
+| `wrong_type` | Not a number (strings, booleans, lists are refused) — or, for a `boolean` switch, not `true`/`false`/`1`/`0`. |
 | `final` | The control is `final = true`. |
 | `mode_or_placement` | A mode or placement control: use `bindings`. |
 | `unused` | Nothing in the protocol reads the control, so the value would change nothing that runs. A control read only by another unread control counts as unread. |
 
 The compile service and `refrain compile-json --settings FILE.json` take the
 same object; see [refrain-compiler.md](refrain-compiler.md).
+
+### On/off switches (`boolean` controls)
+
+A `boolean` control (SPEC §4.9.6) is a guard a practitioner turns on and off
+**during** a session; both positions come from one compiled document, unlike a
+`mode` (one document per choice). What a host sees and does:
+
+- **To find them:** in the IR-JSON `controls` section, an entry with
+  `"type_kind": "boolean"`, whose `default` is a `bool` node
+  (`{"node": "bool", "value": true}`), `range_low`/`range_high` null, plus
+  `label` and `live_tunable`. On the resolved Python IR the same control is an
+  `IRControl` with `type_kind == "boolean"` and `default` an `IRBoolLit`
+  (its `.value` a Python `bool`). Draw a toggle.
+- **At compile time:** `settings={"drowsy_guard": True}` (or `1`) to start it
+  on, `False`/`0` off. Not `bindings` — that is refused with a message pointing
+  here.
+- **At run time:** `evaluator.set_control("drowsy_guard", 1.0)` turns it on,
+  `0.0` off. Any other value raises `ValueError` (Python) or returns an error
+  (Rust core; `RefrainError.UnknownControl` on the mobile surface, whose shape is
+  unchanged). The change is live from the next chunk in every slot the switch
+  chooses for.
+- **Names starting `@`** in `computed_controls` (IR-JSON 0.10) are the
+  compiler's own; they are not controls and `set_control` refuses them.
+- **Seeds of a switched-off guard** still measure during warm-up and report in
+  `seed_report()`. A seed that cannot complete mutes the session only while its
+  guard is on: switching the guard on after such a failure mutes from then on,
+  switching it off releases. `status` keeps saying `insufficient_samples`.
+- **IR version:** a document using a switch is tagged `"0.10"`; a core older
+  than refrain-core 0.31 refuses it at load (`unsupported refrain_ir_version
+  "0.10"`). A `boolean` declared but read nowhere leaves the version alone.
 
 ---
 

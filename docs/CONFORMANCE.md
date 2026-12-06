@@ -31,11 +31,17 @@ the unknown semantics silently dropped. The supported set is:
 | `"0.7"` | An inhibit labelled `kind = "artifact"` whose action is `flag()` |
 | `"0.8"` | An inhibit with a non-empty `exempt` list |
 | `"0.9"` | An inhibit whose action is `hold(release: ...)` |
+| `"0.10"` | Run-time switches: a non-empty `computed_controls`, or a seed `live_when` |
 
 Each version's schema is a superset of the previous one's fields, so a runtime
 that supports `"0.9"` reads every earlier document. A runtime that supports
 `"0.9"` must implement the `hold` action (`docs/SPEC.md` §4.6), including the
-always-present `held` tap beside `muted`. The normative list is
+always-present `held` tap beside `muted`. A runtime that supports `"0.10"`
+must re-evaluate each computed control when a control it reads changes and
+route the new value to the computed control's bound slots in the same chunk,
+accept only 1.0/0.0 for a `boolean` control, and mute for a failed seed only
+while its `live_when` holds (`docs/IR-JSON.md` §3.9). Supported versions are
+compared by membership, never as strings (`"0.10"` sorts before `"0.9"`). The normative list is
 `SUPPORTED_IR_VERSIONS` in `refrain-core/src/ir.rs`; the per-version field
 documentation and the exact version-bump predicate are in `docs/IR-JSON.md`
 §1 and §3.x. Note that the predicate is behavioural, not syntactic: a
@@ -199,14 +205,23 @@ For `realistic_smr_setcontrol`: replay the `realistic_smr.ir.json` protocol
 with the same signal; at chunk `at_chunk`, call `set_control` for each entry
 in `changes`; compare `.events.json` and `.taps.json` to the references.
 
-**Exception — `seed_smr_baseline`, `seed_exprpos`, `seed_scale_emg` and
-`reseed_staged`:** baseline-seeding (§2.6) controls are seeded from a statistic
-measured *only during warmup*, so these four bundles are generated with
+For `switch_guard_flip` (IR-JSON 0.10): replay `switch_guard.ir.json` over the
+`switch_guard.io.json` signal with warm-up intact; before each chunk, apply
+every entry of `switch_guard_flip.schedule.json` whose `at_chunk` is that
+chunk (`set_control(name, value)` — switches flipped off and on, a guarded
+level retuned while its switch is off); compare `.events.json` and
+`.taps.json` to the references. `refrain-core/tests/switch.rs` is the Rust
+replay.
+
+**Exception — `seed_smr_baseline`, `seed_exprpos`, `seed_scale_emg`,
+`reseed_staged` and `switch_guard`:** baseline-seeding (§2.6) controls are seeded from a statistic
+measured *only during warmup*, so these five bundles are generated with
 `skip_warmup=False` (warmup intact) instead of step 3 above. `reseed_staged`
 needs it for one step more: a re-seed measures the signal since the previous
 seeding, so the warm-up seed has to have happened for the boundary re-seed to
-mean anything. Every other bundle in the corpus follows step 3; add a stem here
-if a fifth seeding bundle is ever generated.
+mean anything. `switch_guard` needs it so its guard's seed fires and the
+seed's `live_when` is exercised. Every other bundle in the corpus follows step
+3; add a stem here if a sixth seeding bundle is ever generated.
 A runtime self-validating one of these bundles must drive it with the
 lifecycle-aware entry point that advances the warmup→run cursor (Rust:
 `step_chunk_events`, which auto-starts with `skip_warmup=false` and advances
@@ -265,6 +280,8 @@ listing as the authoritative corpus, never this table.
 | `micro_16_band_envelope_weighted` | `band_envelope(kind: "weighted")` — the same stage as `micro_13_band_envelope` fed a different baked tap vector: longer (the delay plus three bandwidth-periods) and not symmetric about the delay tap (IR-JSON v0.5, unchanged: `kind` selects the taps Python bakes and an engine reads them off the wire, so it needs no knowledge of the argument). Same band and channel as `micro_03_envelope` and `micro_13_band_envelope`, at a shorter declared latency. |
 | `seed_scale_emg` | Seed `scale` multiplier (`percentile { target_pct = 50; scale = 3.0 }`; IR-JSON v0.6) — the worked per-person muscle limit at three times the trainee's own warm-up median, with `sqrt` putting the gate in amplitude so the multiplier means what the spec says. Generated `skip_warmup=False` |
 | `reseed_staged` | Block-boundary re-seeding (`reseed` plus the baked `reseed_holds` set; IR-JSON v0.6) — a staged session whose second block re-measures the threshold the first block trained against, resetting the downstream dwell streak and recording two `seed_report()` history entries. Generated `skip_warmup=False` |
+| `switch_guard` | Run-time switches (`boolean` controls lowered to `computed_controls`; IR-JSON v0.10) — an inhibit limit over a seeded control (the seed carries `live_when`), an absolute floor, a percentile target with arithmetic branches and a formula operand, each behind its own switch. Generated `skip_warmup=False` (`events.json`, `taps.json` present) |
+| `switch_guard_flip` | The same document with switches flipped mid-session, a guarded level retuned while its switch is off, and the late switches turned on (`events.json`, `taps.json`, `schedule.json` present) |
 | `realistic_smr` | Full clinical protocol: 3-band envelope pipeline, percentile + absolute thresholds, dwell+`all_of`, sigmoid continuous reward, conditional output expressions, `control_ref` thresholds, session phases (`events.json` and `taps.json` present) |
 | `realistic_smr_setcontrol` | Live `set_control` retuning mid-run: same signal as `realistic_smr`, SMR and theta percentile targets changed at chunk 64; percentile buffer preserved across the change (`events.json`, `taps.json`, `schedule.json` present) |
 

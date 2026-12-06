@@ -610,7 +610,7 @@ controls {
 }
 ```
 
-Control types: `frequency`, `duration`, `voltage`, `temperature`, `percent`, `number`, `enum`, `boolean`, and `placement` (see below). Each value declared in `controls` is referenceable by name (e.g., `orf` in §4.4). `number` is a **unitless scalar** (dimensionless, value used as-is) — the right kind for relative weights and gains; prefer it over `percent` when the value is not actually a percentage (a host renders `percent` with a "%" unit, `number` with none).
+Control types: `frequency`, `duration`, `voltage`, `temperature`, `percent`, `number`, `enum`, `boolean` (a run-time on/off switch, §4.9.6), and `placement` (see below). Each value declared in `controls` is referenceable by name (e.g., `orf` in §4.4). `number` is a **unitless scalar** (dimensionless, value used as-is) — the right kind for relative weights and gains; prefer it over `percent` when the value is not actually a percentage (a host renders `percent` with a "%" unit, `number` with none).
 
 #### `placement` control type
 
@@ -880,7 +880,7 @@ currently an error.
 - **`target_pct` typing.** A number literal is accepted if it is bare or written with `%`; a literal in any other unit (`50 s`) is a `ResolveError`. A `control_ref` is accepted only if it targets a control declared `percent` — binding it to any other control kind is a `ResolveError`.
 - **`scale` is a positive, dimensionless literal.** A non-number (including a control reference), a number carrying a unit, and any value at or below zero are each a `ResolveError`. Zero is not clamped to something harmless: `scale = 0` seeds a muscle limit at 0 µV, which makes its inhibit mute the whole session, and a negative multiplier lands on the control's range floor and reads as a working protocol while gating nothing the author asked for.
 - **Warmup fits.** If the protocol's first session phase is a timed, output-muted warmup (not `mode = "open"`), `window` must fit inside that phase's duration. A seed whose window can never fill is refused at compile time, not discovered fail-closed at runtime. This is normative and it is strict: a seeded control is only usable in a protocol that opens with a timed, output-muted phase long enough to hold its whole measurement window.
-- **Dead-seed elimination.** If the seeded control is never referenced anywhere in the resolved pipeline (derives, thresholds, inhibits, reward, output), the seed is dropped rather than attached — an unused control's seed rule would just be dead weight on the wire.
+- **Dead-seed elimination.** If the seeded control is never referenced anywhere in the resolved pipeline (derives, thresholds, inhibits, reward, output), the seed is dropped rather than attached — an unused control's seed rule would just be dead weight on the wire. A reference inside either branch of a switch conditional (§4.9.6) *is* a reference, in both switch positions, so such a seed is always attached; when every reference sits under a switch, the seed carries a `live_when` instead (below).
 
 **Runtime semantics (informative; full behavior in `docs/EMBEDDING.md`'s `seed_report()` section):** during warmup the engine measures `from`'s samples into a trailing buffer sized to `window`; at the warmup→run edge it computes the `target_pct` percentile of that buffer, multiplies it by `scale`, and writes the control exactly once, then holds. A practitioner who calls `set_control` on the seeded control before it fires disarms the seed for the rest of the session instead of racing it. A staged protocol may ask for a seeded control to be re-measured again at a block boundary, instead of holding the warm-up value for the whole session — see `reseed` in §4.13, and read its "off unless declared" paragraph before turning it on.
 
@@ -902,6 +902,8 @@ currently an error.
 `bench/protocols/reseed_staged.refrain` is the worked form, and the golden vector: a threshold seeded at 2 µV from the warm-up, re-measured at 5 µV when the second block goes active, with the reward streak restarting at the boundary so the trainee's next chime is earned against the new number. `tests/test_eval_reseed.py` pins each rule above on both engines.
 
 **A seed that does not complete mutes the output for the rest of the session.** This is normative. If the buffer has not been filled with `window` finite samples by the run edge — a warm-up cut short, an early advance, a skipped warm-up — the seed fails closed: the control keeps its declared `default` **and** every output channel is muted for the remainder of the session. A trainee whose warm-up got cut short hears nothing at all for the whole run; there is no degrade-to-default path. For a control some block re-seeds, that failure is terminal in the sense above: no later boundary re-measures it, so the status keeps explaining the silence instead of being overwritten by a measurement nobody can hear the effect of. Pinned on both engines by `tests/test_eval_seed_scale.py::test_a_warm_up_seed_that_cannot_fill_its_window_still_fails_closed`. The rule is defensible for a reward threshold and considerably more consequential for a seeded *inhibit* level, which a practitioner might reasonably expect to fall back to a fixed limit; whether fail-closed stays the right policy there is a protocol-library question, not an engine one.
+
+**A failed seed mutes only while its control is read (normative, IR-JSON 0.10).** A control is *read* unless every reference to it in the resolved protocol sits in the untaken branch of a switch conditional (§4.9.6). The resolver bakes that once, as an optional `live_when` on the seed: a boolean expression over the switches (`guard`, or "not `guard`", and their conjunctions and disjunctions for nested and repeated references), omitted when the control has any reference outside a switch conditional — which is every protocol without one. The engines mute while *any* latch has failed closed **and** its `live_when` holds now (absent = always). So a guard that is switched off does not silence the session when its seed cannot complete; switching it on mid-session after such a failure mutes from that chunk on, and switching it off again releases the mute. Everything else about the seed is unchanged by the switch position: it ingests during warm-up, fires, writes its control and reports in `seed_report()` whether or not the switch is on, so a guard switched on after a normal warm-up starts from its measured base level, and `status` stays `insufficient_samples` after a failure whatever the switch does.
 
 **The range clamp attaches to `scale`, not to seeding.** A seeded value is clamped to the control's declared `range` **only when `scale != 1.0`**: the multiplier is the thing that can push a value far outside what the protocol declared as sane, so it brings the bound with it. A seed with no multiplier is written through unclamped, which is what it has always done — adding a clamp there would move the seeded value, and therefore the reward behaviour, of a protocol that declared nothing new. Both halves are pinned in `tests/test_eval_seed_scale.py`. A `range` bound the protocol omitted, or bound to another control, is not a bound the clamp can use, and that side does not clamp.
 
@@ -967,6 +969,46 @@ controls {
 The proposed value is always clamped to `limits` and snapped to `round_to`. If the result equals the current value, the knob is reported "at limit" instead of a no-op move.
 
 See §6.7 for the compiler's full cross-reference validation (V1–V17) and `docs/AUTOPILOT-AUTHORING.md` for a worked, step-by-step guide.
+
+#### 4.9.6 `boolean` — run-time switches and control expressions
+
+A `boolean` control is an on/off **switch** a host flips at run time. Where a `mode` is a compile-time choice (each position is a different compiled document, §4.9 / `_fold_mode_conditionals`), a switch's two positions come from **one** compiled document:
+
+```refrain
+controls {
+  drowsy_guard = boolean {
+    default      = false          // required: `true` or `false`
+    label        = "Drowsiness guard"
+    live_tunable = true
+  }
+  drowsy_guard_uv = voltage { default = 20 uV; range = (5 uV, 60 uV); live_tunable = true }
+}
+
+threshold "drowsy" {
+  signal = "theta_envelope"
+  type   = absolute(value: drowsy_guard ? drowsy_guard_uv : 1000000000 uV)
+}
+```
+
+**Fields.** `default` (required, a bool literal), `label`, `live_tunable`, `final`. Every other field — `range`, `log`, `seed`, `autopilot`, `tune_strategy` — is a `ResolveError` naming it: a switch is on or off.
+
+**The one use of a switch** is as the condition of a *switch conditional*, `sw ? a : b`, where both branches are **control expressions** of the same dimensions. A control expression is built only from number literals, references to numeric controls (`frequency`, `duration`, `voltage`, `temperature`, `percent`, `number`), `+ - * /`, and nested switch conditionals. Any other use of a switch is a `ResolveError` that says what a switch can do: as an arithmetic operand (`guard * 2` — a switch is not the number 0 or 1), as a bare argument, in a comparison (`guard == true`), choosing between streams, thresholds or reward fields, or choosing between constructor calls (`sw ? absolute(...) : percentile(...)` — choosing a *kind* of threshold needs a `mode`). A switch conditional cannot be a control's `default`.
+
+**Where it may appear.** A control expression is accepted wherever a single control reference is accepted as an argument value — `absolute(value:)` in a threshold block and in an inhibit's `threshold`, `percentile(target_pct:)`, `sigmoid(midpoint:)`, a dwell's `duration:`, a reward component's `weight`, and so on — and, inside a stream expression (a derive `formula`, an output binding), as an operand: `"emg_smooth" / (artifact_guard ? margin : 1)`. Mode folding runs first and nests both ways; the main real-world shape is a mode choosing between constructors whose arguments hold switches:
+
+```refrain
+type = emg_guard_style == "baseline"
+         ? absolute(value: artifact_guard ? emg_guard_uv : 1000000000 uV)
+         : percentile(target_pct: artifact_guard ? artifact_strictness : 100, window: 2 min)
+```
+
+**How it runs: computed controls.** The compiler lowers every control expression that holds a switch into a reference to a compiler-synthesised **computed control** — `control/@0`, `control/@1`, ... (`@` cannot appear in an identifier, so the names never collide). The slot holds an ordinary `control_ref` whose `default` is the expression's value at the declared defaults; the expression travels beside the document (`computed_controls`, IR-JSON 0.10). When a declared control a computed control reads changes — a host `set_control`, a seed firing, a block re-seed, an applied advice — the engine re-evaluates the computed control and routes its new value through the same bindings a `control_ref` has, in the same chunk. A value that did not move is not routed, so retuning a guard's level while its switch is off touches nothing. A slot is therefore exactly as live for a switch as it is for a plain control: live for every slot `set_control` reaches (absolute limits, percentile targets, sigmoid midpoints, smooth `tau`, hold durations, reward weights, expression operands), and fixed at compile time for the slots baked into coefficients (a filter's band edges), which no `set_control` reaches either.
+
+Durations inside a control expression are held in milliseconds, the unit a `duration` control's value is held in, so `guard ? 2 s : 250 ms` is 2000 or 250 wherever it lands. In a stream-expression operand this differs from a bare duration *literal* there, which the engines read at face value (`2 s` as 2) — the same difference a `duration` control already has in that position.
+
+**Setting a switch.** At compile time, `settings = {"drowsy_guard": true}` (or `false`, or the numbers `1`/`0`) makes that position the default, exactly as a numeric setting does for a numeric control; anything else is refused as `wrong_type`, a switch in `bindings` is refused with a message pointing at `settings`, and a setting for a switch nothing reads is refused as `unused`. A switch read only as a condition, and the controls in its branches, are read. At run time, `set_control("drowsy_guard", 1.0)` turns it on and `0.0` off; any other value is an error, and a computed control's name is not a control a host can set.
+
+**Off is not dead code.** With a `mode` in the off position the guard's controls were unreferenced, so their seed was dropped (dead-seed elimination, §4.9.4). With a switch they are referenced in both positions: the seed is always in the document, measures during warm-up, and fires — and a failed one mutes only while the switch is on (§4.9.4, `live_when`).
 
 ### 4.10 `session`
 
@@ -1348,7 +1390,7 @@ Per recorder buffer chunk (typical: 64 samples at 256 Hz = 250 ms):
 
 ### 7.3 Live control mutations
 
-Controls declared `live_tunable = true` accept runtime mutations via `runtime.set_control(name, value)`. Filter coefficients recompute lazily on next step. State is preserved across coefficient changes (warm-restart, see §7.7).
+Controls declared `live_tunable = true` accept runtime mutations via `runtime.set_control(name, value)`. Filter coefficients recompute lazily on next step. State is preserved across coefficient changes (warm-restart, see §7.7). A `boolean` switch (§4.9.6) takes `1.0` (on) or `0.0` (off) and nothing else; every computed control reading a changed control is re-evaluated and routed in the same call.
 
 ### 7.4 Inhibit semantics
 

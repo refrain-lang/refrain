@@ -41,7 +41,8 @@ unknown request fields and would silently return the default variant.
 
 **Compile-time settings / `settings`.** The request may carry
 `"settings": { "<control>": <number>, ... }` for any declared control that is not a
-mode or placement (those stay in `bindings`). Each value, in the control's declared
+mode or placement (those stay in `bindings`); a `boolean` switch takes `true`/`false`
+or `1`/`0`, the position it starts in. Each value, in the control's declared
 unit (seconds, Hz, uV, plain for percent/number), becomes that control's `default` in
 the compiled IR: filter band edges bake from it, live controls start at it, and a
 value for a seeded control removes that control's `seed`. Omitted / `null` / `{}`
