@@ -56,6 +56,22 @@ pub struct Protocol {
     /// Typed output presentation contract (IR-JSON 0.5).
     #[serde(default)]
     pub feedback: Option<FeedbackDecl>,
+    /// Compiler-synthesised computed controls (IR-JSON 0.10), keyed by bare
+    /// name (`@0`, `@1`, ...) in the emitter's first-appearance order. Each is
+    /// an expression over DECLARED controls only; a `control_ref` whose target
+    /// is `control/@N` reads one. Empty for every document before 0.10.
+    #[serde(default)]
+    pub computed_controls: IndexMap<String, ComputedControlDecl>,
+}
+
+/// One computed control (`computed_controls.<@N>`, IR-JSON 0.10): an
+/// expression built from `number`, `control_ref` (declared controls only),
+/// `binop` (`+ - * /`) and `conditional` whose `cond` is a `control_ref` to a
+/// boolean control. `default` is its value at the declared defaults.
+#[derive(Debug, Deserialize, Clone)]
+pub struct ComputedControlDecl {
+    pub expr: Expr,
+    pub default: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,8 +117,14 @@ pub struct FeedbackEntry {
 /// 0.9 is the first version carrying a new `action_kind`, `"hold"`. A core
 /// that predates it would panic building that inhibit; the version turns that
 /// into this function's refusal, before anything is built.
+///
+/// 0.10 adds run-time switches: `computed_controls` and a seed `live_when`.
+/// A 0.9 core would read a `control_ref` to `control/@0` as a constant at its
+/// default and silently ignore every switch flip, so the version moves.
+/// Membership, never ordering: as strings "0.10" sorts before "0.9", so
+/// nothing in this crate compares version tags with `<` / `>`.
 pub const SUPPORTED_IR_VERSIONS: &[&str] =
-    &["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9"];
+    &["0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "0.10"];
 
 /// Refuse a document tagged with an unsupported schema version. Untagged
 /// documents predate versioning and are treated as "0.1".
@@ -166,6 +188,12 @@ pub struct ControlSeed {
     /// pre-0.6 protocol's control at zero.
     #[serde(default = "one")]
     pub scale: f64,
+    /// When a failed (fail-closed) seed mutes the output (IR-JSON 0.10): a
+    /// boolean expression over switch `control_ref`s (`conditional`, `bool`).
+    /// Absent means always — every seed before 0.10, and every seed whose
+    /// control is read outside a switch conditional.
+    #[serde(default)]
+    pub live_when: Option<Expr>,
 }
 
 fn one() -> f64 {

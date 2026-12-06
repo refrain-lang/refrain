@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .control_expr import ComputedControl, lower_protocol
 from .eval_ import _classify_call, _substitute_controls, control_defaults
 from .ir import (
     IRArray,
@@ -215,7 +216,9 @@ def _bakes_a_hold_tolerance(ir: IRProtocol, ctx: _EmitCtx) -> bool:
     )
 
 
-def _protocol_ir_version(ir: IRProtocol, ctx: _EmitCtx) -> str:
+def _protocol_ir_version(
+    ir: IRProtocol, ctx: _EmitCtx, computed: dict | None = None
+) -> str:
     """Lowest IR-JSON version that represents this protocol.
 
     A protocol that uses no named components, no weighted combine, and no
@@ -277,7 +280,20 @@ def _protocol_ir_version(ir: IRProtocol, ctx: _EmitCtx) -> str:
     the unknown-version message, is the clean form of both. Again a
     byte-for-byte copy of the previous schema but for the version string.
     Every protocol without a `hold` keeps the version it had.
+
+    A document carrying computed controls (a switch conditional lowered to a
+    `control/@N` ref, SPEC §4.9.6) or a seed `live_when` emits v0.10. A 0.9
+    engine would deserialize the ref as a constant at its default and never
+    follow a switch flip — the protocol would run in one position forever —
+    and would mute a session for a failed seed whose guard is switched off.
+    A boolean control that nothing lowers (declared, or read only where it
+    lowers to nothing) leaves the version where it was. Version tags are
+    compared by membership only, never as strings: "0.10" < "0.9" as text.
     """
+    if computed or any(
+        c.seed is not None and c.seed.live_when is not None for c in ir.controls.values()
+    ):
+        return "0.10"
     if any(ih.action_kind == "hold" for ih in ir.inhibits.values()):
         return "0.9"
     if any(ih.exempt for ih in ir.inhibits.values()):
@@ -631,7 +647,19 @@ def _emit_seed(seed: IRControlSeed, ctx: _EmitCtx) -> dict:
     # and therefore an unchanged `content_hash` and IR version.
     if seed.scale != 1.0:
         out["scale"] = seed.scale
+    # Omitted when the control is read outside every switch conditional (always
+    # live), which is every seed written before IR-JSON 0.10.
+    if seed.live_when is not None:
+        out["live_when"] = _emit_expr(seed.live_when, ctx)
     return out
+
+
+def _emit_computed(cc: ComputedControl, ctx: _EmitCtx) -> dict:
+    return {
+        "expr": _emit_expr(cc.expr, ctx),
+        "default": cc.default,
+        "dims": _emit_dims(cc.dims),
+    }
 
 
 def _samples(ms: float | None, ctx: _EmitCtx) -> int | None:
@@ -803,12 +831,21 @@ def ir_to_json_obj(ir: IRProtocol, *, sample_rate_hz: float | None = None) -> di
     # runtime acquires — the same one emitted as top-level `channels` — and
     # not the `requires` declaration, which the protocol may omit.
     channels = effective_channels(ir)
+    defaults = control_defaults(ir)
+    # Lower every switch-holding control expression to a computed control
+    # (SPEC §4.9.6) — the same function the Python evaluator runs, so both
+    # engines see the same `control/@N` names, order and defaults. A protocol
+    # with no switch conditional comes back unchanged (the same object).
+    ir, computed = lower_protocol(ir, defaults)
+    controls = dict(defaults)
+    for cc in computed.values():
+        controls[cc.target] = cc.default
     ctx = _EmitCtx(
         sample_rate_hz=rate,
         channel_names=channels,
-        controls=control_defaults(ir),
+        controls=controls,
     )
-    version = _protocol_ir_version(ir, ctx)
+    version = _protocol_ir_version(ir, ctx, computed)
     obj = {
         "refrain_ir_version": version,
         "name": ir.name,
@@ -839,6 +876,11 @@ def ir_to_json_obj(ir: IRProtocol, *, sample_rate_hz: float | None = None) -> di
         obj["autopilot"] = _emit_autopilot(ir.autopilot, ctx)
     if ir.feedback is not None:
         obj["feedback"] = _emit_feedback(ir.feedback)
+    if computed:
+        # Only when non-empty: every document before 0.10 stays byte-identical.
+        obj["computed_controls"] = {
+            name: _emit_computed(cc, ctx) for name, cc in computed.items()
+        }
     return obj
 
 
