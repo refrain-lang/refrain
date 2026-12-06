@@ -373,7 +373,8 @@ def _build_argparser() -> argparse.ArgumentParser:
         "--settings", default=None, metavar="FILE",
         help=(
             "JSON object of compile-time settings, {control_name: number}; each "
-            "value becomes that control's default (units: s, Hz, uV, plain)."
+            "value becomes that control's default (units: s, Hz, uV, plain). A "
+            "boolean switch takes true/false (or 1/0): the position it starts in."
         ),
     )
     compile_json_cmd.add_argument(

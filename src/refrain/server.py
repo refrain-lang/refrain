@@ -40,8 +40,9 @@ class CompileRequest(BaseModel):
     # name is a typed 400 (bad request parameter), never a 500.
     amp: str | None = None
     # Compile-time settings: `{control_name: number}` for any declared
-    # control that is not a mode or placement (those go in `bindings`). Each
-    # value becomes the control's default in the compiled file. Echoed back
+    # control that is not a mode or placement (those go in `bindings`); a
+    # boolean switch takes true/false or 1/0. Each value becomes the
+    # control's default in the compiled file. Echoed back
     # as `meta.settings` (the same capability probe as `meta.bindings`). A
     # refused setting is a 200 with one `stage: "settings"` diagnostic per
     # setting, carrying `setting`, `reason` and `allowed`.

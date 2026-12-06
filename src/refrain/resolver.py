@@ -80,11 +80,14 @@ from .ir import (
     IRSession,
     IRStreamRef,
     IRStringLit,
+    IRSwitch,
     IRThreshold,
     IRThresholdRef,
     IRTuple,
     MASKED_HOLD_PRIMITIVES,
 )
+from .control_expr import is_switch_expr
+from .control_expr import live_when as _seed_live_when
 from .primitives import PrimitiveSpec, ResolvedArg, ResourceBudget
 from .types_ import (
     BOOLEAN_STREAM,
@@ -182,6 +185,26 @@ class CompileSettingError(ResolveError):
 # per kind, so a setting never carries a unit of its own: durations are
 # seconds, frequencies Hz, voltages uV.
 _SETTING_KINDS = ("frequency", "duration", "voltage", "temperature", "percent", "number")
+
+
+# What a `boolean` control can do, said once so every refusal says the same.
+_SWITCH_USE = (
+    "a boolean control is an on/off switch and can only be the condition of a "
+    "switch conditional `<switch> ? a : b`, where `a` and `b` are control "
+    "expressions: number literals, numeric controls, `+ - * /`, and nested "
+    "switch conditionals"
+)
+_SWITCH_NEEDS_MODE = (
+    "to choose a kind of threshold or between calls (e.g. `absolute(...)` vs "
+    "`percentile(...)`), use a `mode` control: "
+    '`style == "a" ? absolute(...) : percentile(...)`'
+)
+# Control kinds whose value a control expression may read.
+_NUMERIC_CONTROL_KINDS = (
+    "frequency", "duration", "voltage", "temperature", "percent", "number",
+)
+# Fields a `boolean` control takes; every other field is refused by name.
+_BOOLEAN_FIELDS = frozenset({"default", "label", "live_tunable", "final"})
 
 
 def _controls_read(file_ast: A.File) -> set[str]:
@@ -1218,6 +1241,7 @@ class _Resolver:
             )
         if type_expr is not None:
             type_expr = self._fold_mode_conditionals(type_expr)
+        self._refuse_switch_constructor(type_expr, f'threshold "{decl.name}".type')
         if not isinstance(type_expr, A.Call):
             raise ResolveError(
                 f"threshold \"{decl.name}\".type must be a constructor call "
@@ -1296,6 +1320,7 @@ class _Resolver:
                 loc=metric_expr.loc,
             )
         metric_ir = self._resolve_call(metric_expr)
+        self._refuse_switch_constructor(threshold_expr, f'inhibit "{decl.name}".threshold')
         if not isinstance(threshold_expr, A.Call):
             raise ResolveError(
                 f"inhibit \"{decl.name}\".threshold must be a constructor call",
@@ -1917,6 +1942,8 @@ class _Resolver:
             return SettingIssue(
                 name, "final", f"setting {name!r}: the control is final and cannot be set",
             )
+        if ctrl.type_kind == "boolean":
+            return self._apply_boolean_setting(name, ctrl, value)
         if (ctrl.type_kind not in _SETTING_KINDS
                 or isinstance(value, bool) or not isinstance(value, (int, float))):
             return SettingIssue(
@@ -1943,6 +1970,32 @@ class _Resolver:
             )
         self.controls[name] = replace(ctrl, default=self._setting_literal(ctrl, number))
         self._pending_seeds.pop(name, None)
+        return None
+
+    def _apply_boolean_setting(self, name: str, ctrl: IRControl, value: object):
+        """A switch's compile-time position: `true`/`false`, or exactly 0 or 1
+        (the number `set_control` takes and a host may model it as). The
+        position becomes the control's default — the position the session
+        starts in; the switch stays live at run time either way."""
+        if isinstance(value, bool):
+            on = value
+        elif isinstance(value, (int, float)) and value in (0, 1):
+            on = bool(value)
+        else:
+            return SettingIssue(
+                name, "wrong_type",
+                f"setting {name!r} is an on/off switch: give true or false, or "
+                f"the number 1 or 0 (got {value!r})",
+            )
+        if self.read_controls is not None and name not in self.read_controls:
+            return SettingIssue(
+                name, "unused",
+                f"setting {name!r}: the control is never read by the protocol, "
+                "so the value would change nothing that runs",
+            )
+        old = ctrl.default
+        if not (isinstance(old, IRBoolLit) and old.value == on):
+            self.controls[name] = replace(ctrl, default=IRBoolLit(value=on))
         return None
 
     @staticmethod
@@ -1979,6 +2032,14 @@ class _Resolver:
                     f"binding {name!r} does not name a declared control; "
                     f"bindable controls: {declared}",
                 )
+            if ctrl.type_kind == "boolean":
+                raise ResolveError(
+                    f"binding {name!r}: a boolean control is a run-time on/off "
+                    "switch, not a compile-time variant; to fix the position "
+                    f"a session starts in, pass it in `settings` (e.g. "
+                    f"settings={{{name!r}: True}}), not `bindings`",
+                    loc=ctrl.loc,
+                )
             if ctrl.type_kind not in bindable:
                 raise ResolveError(
                     f"binding {name!r}: {ctrl.type_kind} controls are session "
@@ -1998,6 +2059,11 @@ class _Resolver:
         dims = _control_kind_dims(kind, block.loc)
         fields = self._assignments_dict(block.body)
 
+        if "autopilot" in fields and kind == "boolean":
+            raise ResolveError(
+                f"control {name!r} is a boolean switch; autopilot can only adjust "
+                "number, percent, voltage or frequency controls",
+                loc=fields["autopilot"].loc)
         if "autopilot" in fields:
             ap_ast = fields["autopilot"]
             if kind in ("placement", "mode"):
@@ -2015,8 +2081,16 @@ class _Resolver:
             return self._resolve_placement_control(name, fields, block.loc)
         if kind == "mode":
             return self._resolve_mode_control(name, fields, block.loc)
+        if kind == "boolean":
+            return self._resolve_boolean_control(name, fields, block.loc)
 
         default = self._resolve_value_expr(fields["default"]) if "default" in fields else None
+        if default is not None and contains_switch_ir(default):
+            raise ResolveError(
+                f"control {name!r}.default must be a value, not a switch "
+                "conditional; a switch chooses between values where they are used",
+                loc=fields["default"].loc,
+            )
         range_low: IRExpr | None = None
         range_high: IRExpr | None = None
         if "range" in fields:
@@ -2053,6 +2127,45 @@ class _Resolver:
             live_tunable=live_tunable,
             tune_strategy=tune_strategy,
             loc=block.loc,
+        )
+
+    def _resolve_boolean_control(self, name: str, fields: dict, loc) -> IRControl:
+        """`name = boolean { default = true|false; label; live_tunable; final }`.
+
+        A run-time on/off switch (SPEC §4.9.6). `default` is required and is
+        a bool literal; the numeric-control fields mean nothing for a switch
+        and are refused by name rather than ignored."""
+        extra = sorted(set(fields) - _BOOLEAN_FIELDS)
+        if extra:
+            raise ResolveError(
+                f"control {name!r} is a boolean switch and takes only "
+                f"{', '.join(sorted(_BOOLEAN_FIELDS))}; it has no "
+                f"{', '.join(repr(e) for e in extra)} (a switch is on or off, "
+                "so there is no range, scale, seed, autopilot or tuning strategy)",
+                loc=fields[extra[0]].loc or loc,
+            )
+        default_ast = fields.get("default")
+        if not isinstance(default_ast, A.BoolLit):
+            raise ResolveError(
+                f"control {name!r}: a boolean switch needs `default = true` or "
+                "`default = false`",
+                loc=getattr(default_ast, "loc", None) or loc,
+            )
+        label_expr = fields.get("label")
+        return IRControl(
+            name=name,
+            canonical_name=f"control/{name}",
+            type_kind="boolean",
+            dims=DIMENSIONLESS,
+            default=IRBoolLit(value=default_ast.value, loc=default_ast.loc),
+            range_low=None,
+            range_high=None,
+            log_scale=False,
+            label=label_expr.value if isinstance(label_expr, A.StringLit) else None,
+            live_tunable=self._bool_field(fields, "live_tunable", default=False),
+            tune_strategy=None,
+            loc=loc,
+            final=self._bool_field(fields, "final", default=False),
         )
 
     def _parse_control_seed(self, name: str, seed_ast: A.Expr) -> _PendingSeed:
@@ -2147,6 +2260,21 @@ class _Resolver:
             )
         return scale
 
+    def _pipeline_exprs(self) -> list:
+        """Every expression `_referenced_control_targets` walks, in its order."""
+        out: list = [d.expression for d in self.derives.values()]
+        out += [t.threshold_call for t in self.thresholds.values()]
+        for ih in self.inhibits.values():
+            out += [ih.metric, ih.threshold]
+        if self.reward_ir is not None:
+            out += [self.reward_ir.continuous, self.reward_ir.event]
+            for c in self.reward_ir.components:
+                out += [c.signal, c.weight]
+        for rb in self._reward_bundles.values():
+            out += [rb.continuous, rb.event]
+        out += list(self.output.values())
+        return out
+
     def _referenced_control_targets(self) -> set[str]:
         """Canonical targets of every control_ref surviving in the resolved
         pipeline (derives/thresholds/inhibits/reward/output/bundles). Mirrors
@@ -2203,6 +2331,7 @@ class _Resolver:
         if not self._pending_seeds:
             return
         referenced = self._referenced_control_targets()
+        roots = self._pipeline_exprs()
         for name, pend in self._pending_seeds.items():
             # 1. `from` must name a real derive. `self.derives` is keyed by
             #    the bare derive name (e.g. "env"), not its canonical
@@ -2243,6 +2372,9 @@ class _Resolver:
                 target_pct=target_pct,
                 loc=pend.loc,
                 scale=pend.scale,
+                # A failed seed mutes only while its control is read: None
+                # when some reference sits outside every switch conditional.
+                live_when=_seed_live_when(roots, f"control/{name}"),
             )
             self.controls[name] = replace(self.controls[name], seed=seed)
 
@@ -3543,6 +3675,7 @@ class _Resolver:
             # bodies reference other controls. Best-effort: treat as a
             # control ref or error.
             if expr.name in self.controls:
+                self._refuse_bare_switch(expr)
                 return IRControlRef(
                     target=f"control/{expr.name}",
                     dims=self.controls[expr.name].dims,
@@ -3637,6 +3770,7 @@ class _Resolver:
             # this. Return a sentinel that the caller adapts.
             return _RewardSentinel(loc=expr.loc)
         if expr.name in self.controls:
+            self._refuse_bare_switch(expr)
             return IRControlRef(
                 target=f"control/{expr.name}",
                 dims=self.controls[expr.name].dims,
@@ -3645,6 +3779,109 @@ class _Resolver:
         raise ResolveError(
             f"unknown identifier {expr.name!r}",
             loc=expr.loc,
+        )
+
+    # -- Switches and control expressions (SPEC §4.9.6) ---------------------
+
+    def _is_switch_ref(self, expr) -> bool:
+        return (
+            isinstance(expr, A.NameRef)
+            and expr.name in self.controls
+            and self.controls[expr.name].type_kind == "boolean"
+        )
+
+    def _refuse_bare_switch(self, expr: A.NameRef) -> None:
+        """A boolean control reached anywhere but a switch condition."""
+        if self._is_switch_ref(expr):
+            raise ResolveError(
+                f"boolean control {expr.name!r} is used as a value: {_SWITCH_USE}. "
+                "It cannot be an arithmetic operand, a comparison operand or a "
+                "call argument on its own (it is not the number 0 or 1)",
+                loc=expr.loc,
+            )
+
+    def _refuse_switch_constructor(self, expr, owner: str) -> None:
+        """`sw ? absolute(..) : percentile(..)` where a constructor belongs."""
+        if isinstance(expr, A.Conditional) and self._is_switch_ref(expr.cond):
+            raise ResolveError(
+                f"{owner}: switch {expr.cond.name!r} chooses between constructor "
+                f"calls, but {_SWITCH_USE}; {_SWITCH_NEEDS_MODE}. A switch can "
+                "choose a value inside one constructor instead, e.g. "
+                f"`absolute(value: {expr.cond.name} ? limit : 1000000000 uV)`",
+                loc=expr.loc,
+            )
+
+    def _resolve_switch(self, expr: A.Conditional) -> IRSwitch:
+        """`sw ? a : b` with `sw` a boolean control: both branches must be
+        control expressions of the same dimensions."""
+        name = expr.cond.name
+        then_ = self._resolve_control_expr(expr.then_branch, name)
+        else_ = self._resolve_control_expr(expr.else_branch, name)
+        td, ed = _control_expr_dims(then_), _control_expr_dims(else_)
+        if not dims_compatible_for_add(td, ed):
+            raise ResolveError(
+                f"switch {name!r} chooses between {td} and {ed}; both branches "
+                "must have the same dimensions (write the unit on a bare number, "
+                "e.g. `1000000000 uV`)",
+                loc=expr.loc,
+            )
+        return IRSwitch(
+            cond=IRControlRef(target=f"control/{name}", dims=DIMENSIONLESS, loc=expr.cond.loc),
+            then_branch=then_,
+            else_branch=else_,
+            stream_type=scalar_stream(td),
+            loc=expr.loc,
+        )
+
+    def _resolve_control_expr(self, expr, switch: str) -> IRExpr:
+        """One branch of a switch: number literals, numeric controls,
+        `+ - * /` and nested switch conditionals, and nothing else."""
+        expr = self._fold_mode_conditionals(expr)
+        what = None
+        if isinstance(expr, A.NumberLit):
+            return IRNumberLit(value=expr.value, dims=unit_dims(expr.unit),
+                               unit=expr.unit, loc=expr.loc)
+        if isinstance(expr, A.NameRef):
+            ctrl = self.controls.get(expr.name)
+            if ctrl is None:
+                raise ResolveError(f"unknown identifier {expr.name!r}", loc=expr.loc)
+            if ctrl.type_kind in _NUMERIC_CONTROL_KINDS:
+                return IRControlRef(target=f"control/{expr.name}", dims=ctrl.dims,
+                                    loc=expr.loc)
+            what = f"the {ctrl.type_kind} control {expr.name!r}"
+        elif isinstance(expr, A.BinaryOp):
+            if expr.op in ("+", "-", "*", "/"):
+                left = self._resolve_control_expr(expr.left, switch)
+                right = self._resolve_control_expr(expr.right, switch)
+                result_type = _binop_type(expr.op, left, right, expr.loc)
+                folded = _fold_arithmetic(expr.op, left, right, result_type, expr.loc)
+                if folded is not None:
+                    return folded
+                return IRBinaryOp(op=expr.op, left=left, right=right,
+                                  stream_type=result_type, loc=expr.loc)
+            what = f"a comparison (`{expr.op}`)"
+        elif isinstance(expr, A.Conditional):
+            if self._is_switch_ref(expr.cond):
+                return self._resolve_switch(expr)
+            what = "a run-time condition that is not a switch"
+        elif isinstance(expr, A.StringLit):
+            what = f"the stream or name {expr.value!r}"
+        elif isinstance(expr, A.Call):
+            raise ResolveError(
+                f"switch {switch!r} chooses a call to {expr.callee}(...), but "
+                f"{_SWITCH_USE}; {_SWITCH_NEEDS_MODE}",
+                loc=expr.loc,
+            )
+        elif isinstance(expr, A.MemberAccess):
+            what = "a reward field"
+        elif isinstance(expr, A.BoolLit):
+            what = "a boolean literal"
+        else:
+            what = f"a {type(expr).__name__}"
+        raise ResolveError(
+            f"switch {switch!r} chooses {what}, but {_SWITCH_USE}. A switch "
+            "cannot choose between streams, thresholds or reward fields",
+            loc=getattr(expr, "loc", None),
         )
 
     def _resolve_member_access(self, expr: A.MemberAccess) -> IRExpr:
@@ -3756,6 +3993,8 @@ class _Resolver:
         return IRBinaryOp(op=expr.op, left=left, right=right, stream_type=result_type, loc=expr.loc)
 
     def _resolve_conditional(self, expr: A.Conditional) -> IRConditional:
+        if self._is_switch_ref(expr.cond):
+            return self._resolve_switch(expr)
         cond = self._resolve_stream_expr(expr.cond)
         cond_type = _expr_stream_type(cond)
         if cond_type != BOOLEAN_STREAM and not (
@@ -4425,7 +4664,23 @@ def _validate_arg_dims(
             )
 
 
+def _control_expr_dims(expr: IRExpr) -> Dimensions:
+    """The dimensions a control expression (literal, ref, op, switch) carries."""
+    if isinstance(expr, (IRNumberLit, IRControlRef)):
+        return expr.dims
+    return expr.stream_type.dimensions  # type: ignore[attr-defined]
+
+
+def contains_switch_ir(expr) -> bool:
+    """True when a switch conditional appears anywhere in `expr`."""
+    return any(isinstance(node, IRSwitch) for node in _iter_subexprs(expr))
+
+
 def _to_resolved_arg(expr: IRExpr) -> ResolvedArg:
+    if is_switch_expr(expr):
+        # A control expression with a switch in it is a scalar parameter, like
+        # the control ref it lowers to — not a stream.
+        return ResolvedArg(name=None, stream_type=None, dims=_control_expr_dims(expr))
     if isinstance(expr, (IRStreamRef, IRThresholdRef, IRRewardField)):
         return ResolvedArg(name=None, stream_type=expr.stream_type, dims=None)
     if isinstance(expr, IRCall):
