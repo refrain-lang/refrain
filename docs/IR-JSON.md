@@ -14,7 +14,7 @@ without depending on the Python parser or SciPy.
 |---|---|
 | Baseline version | `"0.1"` (emitted when a protocol uses no composite, staging, or seeding features) |
 | Source constant | `IR_JSON_VERSION = "0.1"` in `src/refrain/ir_json.py` |
-| Schemas | `src/refrain/schema/ir-json-v0.1.schema.json`, `ir-json-v0.2.schema.json`, `ir-json-v0.3.schema.json`, `ir-json-v0.4.schema.json`, `ir-json-v0.5.schema.json`, `ir-json-v0.6.schema.json`, `ir-json-v0.7.schema.json`, `ir-json-v0.8.schema.json`, `ir-json-v0.9.schema.json` |
+| Schemas | `src/refrain/schema/ir-json-v0.1.schema.json`, `ir-json-v0.2.schema.json`, `ir-json-v0.3.schema.json`, `ir-json-v0.4.schema.json`, `ir-json-v0.5.schema.json`, `ir-json-v0.6.schema.json`, `ir-json-v0.7.schema.json`, `ir-json-v0.8.schema.json`, `ir-json-v0.9.schema.json`, `ir-json-v0.10.schema.json` |
 
 The emitter tags the wire object with the lowest version whose fields it
 actually used, not a single fixed constant: `"0.1"` for most protocols,
@@ -28,8 +28,10 @@ whose hold forgives a dip (§3.4 below), whose inhibit is labelled
 `kind = "artifact"` (§3.5 below), whose seed rule carries a `scale` other
 than `1.0` (§3.6 below), or whose block re-seeds a control at its boundary
 (§3.7 below). `"0.7"` and `"0.8"` carry an artifact-labelled `flag()` and an
-inhibit `exempt` list (`docs/SPEC.md` §4.6), and `"0.9"` an inhibit whose
-action is `hold` (§3.8 below). Each version's schema is a
+inhibit `exempt` list (`docs/SPEC.md` §4.6), `"0.9"` an inhibit whose
+action is `hold` (§3.8 below), and `"0.10"` a run-time switch: computed
+controls or a seed `live_when` (§3.9 below). Versions are compared by
+membership only, never as strings — `"0.10"` sorts before `"0.9"` as text. Each version's schema is a
 superset of the previous one's fields. This document otherwise describes the
 `"0.1"` shape; §3.1 through §3.7 cover the `"0.3"`, `"0.4"`, `"0.5"` and
 `"0.6"` additions.
@@ -117,7 +119,7 @@ present in the serialized output (verified against `realistic_smr.ir.json`):
 
 | Key | JSON type | Meaning |
 |---|---|---|
-| `refrain_ir_version` | `"0.1"` \| `"0.2"` \| `"0.3"` \| `"0.4"` \| `"0.5"` \| `"0.6"` \| `"0.7"` \| `"0.8"` \| `"0.9"` (string) | Wire-format version. Emitted by `_protocol_ir_version()` (`src/refrain/ir_json.py`) as the lowest version that represents the protocol: `"0.9"` when some inhibit's action is `hold` (§3.8); `"0.8"` / `"0.7"` for an inhibit `exempt` list / an artifact-labelled `flag()`; else `"0.6"` when any one of four things is true — some hold's `tolerance` bakes to **one or more samples** at this document's rate (a tolerance that rounds to zero forgives nothing, emits no field, and does not bump the version), some inhibit's `kind` is `"artifact"` (`"trained"` and unlabelled do not bump it), some seed rule's `scale` differs from `1.0` (an omitted `scale`, and an explicit `1.0`, do not), or some block's `reseed` is non-empty (an absent `reseed` emits no key and does not bump it) — else `"0.5"` for complex FIR taps, else `"0.4"` for autopilot/named-check features, else `"0.3"` for a control baseline-seed rule, else `"0.2"` for composite/staging features, else `"0.1"`. Runtimes accept `SUPPORTED_IR_VERSIONS`: `"0.1"` through `"0.9"`. |
+| `refrain_ir_version` | `"0.1"` \| `"0.2"` \| `"0.3"` \| `"0.4"` \| `"0.5"` \| `"0.6"` \| `"0.7"` \| `"0.8"` \| `"0.9"` \| `"0.10"` (string) | Wire-format version. Emitted by `_protocol_ir_version()` (`src/refrain/ir_json.py`) as the lowest version that represents the protocol: `"0.10"` when the document carries `computed_controls` or any seed carries a `live_when` (§3.9); else `"0.9"` when some inhibit's action is `hold` (§3.8); `"0.8"` / `"0.7"` for an inhibit `exempt` list / an artifact-labelled `flag()`; else `"0.6"` when any one of four things is true — some hold's `tolerance` bakes to **one or more samples** at this document's rate (a tolerance that rounds to zero forgives nothing, emits no field, and does not bump the version), some inhibit's `kind` is `"artifact"` (`"trained"` and unlabelled do not bump it), some seed rule's `scale` differs from `1.0` (an omitted `scale`, and an explicit `1.0`, do not), or some block's `reseed` is non-empty (an absent `reseed` emits no key and does not bump it) — else `"0.5"` for complex FIR taps, else `"0.4"` for autopilot/named-check features, else `"0.3"` for a control baseline-seed rule, else `"0.2"` for composite/staging features, else `"0.1"`. Runtimes accept `SUPPORTED_IR_VERSIONS`: `"0.1"` through `"0.10"`. |
 | `name` | `string \| null` | Protocol name (`smr_cz_v1`, etc.). |
 | `extends` | `string \| null` | Parent protocol name, if any. |
 | `sample_rate_hz` | number | Baked runtime sample rate (host choice, ≥ `requires.sample_rate_min_hz`). |
@@ -132,6 +134,7 @@ present in the serialized output (verified against `realistic_smr.ir.json`):
 | `output` | object | Named `Expr` output bindings. **Declaration order is preserved** (insertion order = event-emission order). |
 | `controls` | object | Named `ControlDecl` objects, keyed by bare control name. |
 | `session` | object or null | `Session` with `phases` array, or null. |
+| `computed_controls` | object (v0.10, only when non-empty) | Compiler-synthesised controls keyed `@0`, `@1`, ... — see §3.9. |
 | `topological_order` | array of string | Evaluation order of all named nodes (canonical prefixed names, e.g. `control/smr_target_pct`, `input/raw`, `derive/smr_envelope`, `threshold/smr_t`). Drives derive evaluation in the runtime. |
 
 **Order semantics:**
@@ -589,6 +592,103 @@ core refuses the `"0.9"` tag at load, and handed the same document re-tagged
 `"0.8"` it fails to construct the evaluator (`unsupported inhibit action
 "hold"`). The v0.9 schema is a copy of v0.8's but for the version string.
 Every protocol without a `hold` keeps a byte-identical IR-JSON and version.
+
+### 3.9 Run-time switches (v0.10)
+
+A `boolean` control is an on/off switch (`docs/SPEC.md` §4.9.6). The compiler
+lowers every *control expression* that holds a switch conditional
+(`guard ? limit : 1000000000 uV`) into a reference to a **computed control**.
+Three things appear on the wire, all from `bench/protocols/switch_guard.refrain`
+(golden vector `refrain-core/tests/fixtures/switch_guard.ir.json`):
+
+**1. The slot** holds an ordinary `control_ref` whose `target` names the
+computed control and whose `default` is the expression's value at the declared
+defaults. An engine that already routes `set_control` to a `control_ref` slot
+needs nothing new to bind it:
+
+```json
+"threshold": { "node": "call", "callee": "absolute", "args": [
+  { "name": "value",
+    "value": { "node": "control_ref", "target": "control/@3", "default": 12.0,
+               "dims": { "time": 0, "voltage": 1 } } } ] }
+```
+
+**2. `computed_controls`**, top level, keyed by bare name in the emitter's
+order of first appearance (derives, thresholds, inhibits — metric then
+threshold —, the reward's continuous, event, components, the reward bundles,
+then the outputs). Structurally identical expressions share one entry. Each
+has `expr`, `default` (number) and `dims`. `expr` uses only `number`,
+`control_ref` to a **declared** control (a computed control never reads
+another — nested expressions are inlined), `binop` with `+ - * /`, and
+`conditional` whose `cond` is a `control_ref` to a `boolean` control. Duration
+literals arrive in milliseconds (`unit: "ms"`), the unit a duration control's
+value is held in. A switch's `control_ref` carries `default` `1.0` (on) or
+`0.0` (off).
+
+```json
+"computed_controls": {
+  "@3": {
+    "expr": {
+      "node": "conditional",
+      "cond": { "node": "control_ref", "target": "control/muscle_guard", "default": 1.0,
+                "dims": { "time": 0, "voltage": 0 } },
+      "then": { "node": "control_ref", "target": "control/emg_limit_uv", "default": 12.0,
+                "dims": { "time": 0, "voltage": 1 } },
+      "else": { "node": "number", "value": 1000000000.0,
+                "dims": { "time": 0, "voltage": 1 }, "unit": "uV" },
+      "stream_type": { "value_kind": "scalar",
+                       "dimensions": { "time": 0, "voltage": 1 }, "vector_size": null }
+    },
+    "default": 12.0,
+    "dims": { "time": 0, "voltage": 1 }
+  }
+}
+```
+
+**3. A seed `live_when`** (optional): when a failed (fail-closed) seed mutes
+the output. A boolean expression built from `control_ref` to switches,
+`conditional` and `bool` — `a AND x` is `a ? x : false`, `p OR q` is
+`p ? true : q`, "not `a`" is `a ? false : true`. Absent means always, which is
+every seed whose control has a reference outside a switch conditional:
+
+```json
+"seed": { "statistic": "percentile", "from": "derive/emg_envelope", "window_samples": 512,
+          "target_pct": { "node": "number", "value": 50.0, "dims": { "time": 0, "voltage": 0 }, "unit": null },
+          "scale": 3.0,
+          "live_when": { "node": "control_ref", "target": "control/muscle_guard", "default": 1.0,
+                         "dims": { "time": 0, "voltage": 0 } } }
+```
+
+**The switch itself** is an ordinary `controls` entry with `type_kind:
+"boolean"`, a `bool` node default, null ranges:
+
+```json
+"muscle_guard": { "canonical_name": "control/muscle_guard", "type_kind": "boolean",
+                  "dims": { "time": 0, "voltage": 0 },
+                  "default": { "node": "bool", "value": true },
+                  "range_low": null, "range_high": null, "log_scale": false,
+                  "label": "Muscle guard", "live_tunable": true, "tune_strategy": null }
+```
+
+**Runtime contract.** Keep the current value of every declared control a
+computed control or a `live_when` reads (a switch is 1.0/0.0). After applying a
+declared control — host `set_control`, a seed firing, a block re-seed, an
+applied advice — re-evaluate every computed control that reads it (a
+conditional takes `then` when its `cond` is non-zero; a non-finite quotient is
+0.0) and, if the value moved, apply it to the computed control's bound stages
+through the same routing, in the same chunk, with no seed-latch disarm and no
+advisor note. `set_control` on a `boolean` accepts exactly 1.0 or 0.0; on a
+computed name (`@N`) it is an unknown-control error. Output is muted while any
+seed latch has failed closed **and** its `live_when` (absent = true) evaluates
+non-zero now.
+
+**Version gate.** `_protocol_ir_version()` returns `"0.10"` ahead of every other
+test when `computed_controls` is non-empty or some seed has a `live_when`. A
+0.9 core refuses the tag at load; were it to load the document, it would read
+`control/@3` as a constant at its default and never follow a switch flip. A
+`boolean` control that nothing lowers (declared but unread) leaves the version
+where it was. The v0.10 schema adds `computed_controls` (closed to the node
+kinds above) and the seed's `live_when` to v0.9's.
 
 ---
 

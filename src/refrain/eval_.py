@@ -50,6 +50,8 @@ from .ir import (
     IRTuple,
 )
 from .sources import Source
+from .control_expr import evaluate as _eval_control_expr
+from .control_expr import lower_protocol
 
 
 # ---------------------------------------------------------------------------
@@ -391,6 +393,10 @@ class _SeedLatch:
         # `_seed_failed_mute`, because the terminal state belongs to the
         # control that failed, not to the session.
         self.failed_closed = False
+        # When a failure mutes (SPEC §4.9.4): None = always; otherwise a
+        # boolean expression over switch controls — a guard switched off does
+        # not silence the session. Read by `Evaluator._seed_failed_mute`.
+        self.live_when = seed.live_when
 
 
 # ---------------------------------------------------------------------------
@@ -457,12 +463,27 @@ class Evaluator:
             self.source = None
             self.sample_rate_hz = float(sample_rate_hz)
             self.channel_names = tuple(channel_names)
-        self.ir = ir
+        # The engine runs the LOWERED protocol: every switch-holding control
+        # expression is a `control_ref` to a computed control (`control/@N`),
+        # exactly what the IR-JSON carries to the Rust core. Lowering returns
+        # `ir` itself for a protocol with no switch conditional. The advisor
+        # is built from the protocol as written (`_source_ir`).
+        self._source_ir = ir
+        self._controls_base = control_defaults(ir)
+        self.ir, self._computed = lower_protocol(ir, self._controls_base)
+        ir = self.ir
+        # declared target -> computed controls that read it, document order.
+        self._computed_by_read: dict[str, list] = {}
+        for _cc in self._computed.values():
+            for _t in _cc.reads:
+                self._computed_by_read.setdefault(_t, []).append(_cc)
 
         # impls keyed by id(IRCall). One instance per CALL SITE so state
         # is per-call-site, not shared.
         self._impls: dict[int, impls.PrimitiveImpl] = {}
-        # Static control values, resolved once at construction.
+        # Static control values, resolved once at construction. Computed
+        # controls are included under their `control/@N` targets, so a slot
+        # bound to one is built, broadcast and retuned like any control.
         self._controls: dict[str, float] = self._resolve_controls()
         # `control_target -> [impls that consumed it at construction]`
         # so set_control(...) can forward updates.
@@ -482,7 +503,8 @@ class Evaluator:
         self._build_reseed_maps()
         # Autopilot advisor (SPEC §7.10, §5): built from the same IR-JSON the
         # Rust core loads, so both engines start from identical configuration.
-        self._advisor, self._advisor_error = _build_advisor(self.ir, self.sample_rate_hz)
+        self._advisor, self._advisor_error = _build_advisor(
+            self._source_ir, self.sample_rate_hz)
         # Seed adaptive tracker state from a prior session (Ask 2). Opt-in;
         # None => today's cold start (bit-identical). Applied after the
         # pipeline exists so the stateful impls are constructed.
@@ -859,9 +881,12 @@ class Evaluator:
     # -- Setup -------------------------------------------------------------
 
     def _resolve_controls(self) -> dict[str, float]:
-        """Read each control's `default` value at session start. Phase 0d
-        keeps controls static; runtime tuning is Phase 0e."""
-        return control_defaults(self.ir)
+        """Read each control's `default` value at session start, plus each
+        computed control's value at those defaults."""
+        out = dict(self._controls_base)
+        for cc in self._computed.values():
+            out[cc.target] = cc.default
+        return out
 
     def _build_pipeline(self) -> None:
         # Inputs: each has a single montage call.
@@ -952,7 +977,6 @@ class Evaluator:
 
     def _build_seed_latches(self) -> None:
         self._seed_latches: dict[str, _SeedLatch] = {}
-        self._seed_failed_mute = False
         for name, ctrl in self.ir.controls.items():
             if ctrl.seed is None:
                 continue
@@ -1111,7 +1135,6 @@ class Evaluator:
                 # advance) -> fail closed for the rest of the session (§2.6).
                 latch.status = "insufficient_samples"
                 latch.failed_closed = True
-                self._seed_failed_mute = True
                 latch.history.append(self._seed_history_record(
                     latch, trigger="warmup", old_value=replaced, new_value=None,
                     status="insufficient_samples", fresh=latch.fresh,
@@ -1137,7 +1160,7 @@ class Evaluator:
                     value = latch.range_high
             latch.value = value
             latch.status = "seeded"
-            self._apply_control(latch.control_name, value)   # NOT set_control -> no self-disarm
+            changed = self._apply_control(latch.control_name, value)   # NOT set_control
             if self._advisor is not None:
                 self._advisor.note_control(latch.control_name, latch.value, "seed")
             # Refresh this chunk's control broadcast cache so expression-position
@@ -1147,8 +1170,11 @@ class Evaluator:
             # this, expression-position consumers evaluated after _step_seeds
             # would read the stale pre-seed default for one chunk (impl-parameter
             # consumers already refresh via update_control, so they're unaffected).
-            control_chunks_cache[latch.control_target] = np.full(
-                actual_chunk_size, value, dtype=np.float64)
+            # `changed` includes every computed control the write moved, so a
+            # control expression over the seeded control is fresh this chunk too.
+            for target, new in changed:
+                control_chunks_cache[target] = np.full(
+                    actual_chunk_size, new, dtype=np.float64)
             latch.history.append(self._seed_history_record(
                 latch, trigger="warmup", old_value=replaced, new_value=value,
                 status="seeded", fresh=latch.fresh, at_time_s=t0_s,
@@ -1235,11 +1261,12 @@ class Evaluator:
             latch.status = "seeded"
             latch.n_samples = int(st["n_eff"])
             latch.at_time_s = t0_s
-            self._apply_control(latch.control_name, value)  # NOT set_control
+            changed = self._apply_control(latch.control_name, value)  # NOT set_control
             if self._advisor is not None:
                 self._advisor.note_control(latch.control_name, value, "seed")
-            control_chunks_cache[latch.control_target] = np.full(
-                actual_chunk_size, value, dtype=np.float64)
+            for target, new in changed:
+                control_chunks_cache[target] = np.full(
+                    actual_chunk_size, new, dtype=np.float64)
             latch.history.append(self._seed_history_record(
                 latch, trigger=f"block:{active_block.name}", old_value=replaced,
                 new_value=value, status="seeded", fresh=fresh, at_time_s=t0_s,
@@ -2132,6 +2159,17 @@ class Evaluator:
         (midpoint/steepness), SmoothImpl (tau). Other impls receiving a
         control change silently ignore — Phase 0e-c extends this.
         """
+        if name in self._computed:
+            # A computed control is the compiler's, not a host's: it is not a
+            # declared control, on either backend.
+            raise KeyError(f"no control named {name!r}")
+        ctrl = self._source_ir.controls.get(name)
+        if ctrl is not None and ctrl.type_kind == "boolean" and float(value) not in (0.0, 1.0):
+            # Checked before either backend, so both raise the same error.
+            raise ValueError(
+                f"control {name!r} is an on/off switch: set it to 1.0 (on) or "
+                f"0.0 (off), got {value!r}"
+            )
         if self._rust is not None:
             # Rust raises KeyError on unknown control names; propagate it.
             self._rust.set_control(name, float(value))
@@ -2280,18 +2318,54 @@ class Evaluator:
             latch.armed = False
             latch.status = "disarmed_by_host"
 
-    def _apply_control(self, name: str, value: float) -> None:
+    def _apply_control(self, name: str, value: float) -> list[tuple[str, float]]:
         """Forward a control value to its dependent impls WITHOUT the disarm
         hook. Used by both `set_control` and the seed latch's fire path (the
-        seed must never disarm itself)."""
+        seed must never disarm itself).
+
+        Then re-evaluates every computed control (SPEC §4.9.6) that reads this
+        control and routes each new value through the same path — no disarm,
+        no advisor note, since a computed control is nobody's setting. A value
+        that did not move is not routed, so retuning a guard's level while its
+        switch is off touches nothing (a `hold_for` would otherwise restart).
+        Mirrored by `apply_control_value` / `recompute_dependents` in
+        refrain-core/src/eval.rs.
+
+        Returns every `(target, value)` written, the control's own first, so a
+        caller mid-chunk can refresh its control broadcast cache."""
         target = f"control/{name}"
         if target not in self._controls:
             raise KeyError(f"no control named {name!r}")
-        self._controls[target] = float(value)
+        self._route_control(target, float(value))
+        changed = [(target, float(value))]
+        for cc in self._computed_by_read.get(target, ()):
+            new = _eval_control_expr(cc.expr, self._controls)
+            if new == self._controls[cc.target]:
+                continue
+            self._route_control(cc.target, new)
+            changed.append((cc.target, new))
+        return changed
+
+    def _route_control(self, target: str, value: float) -> None:
+        self._controls[target] = value
         for impl in self._control_deps.get(target, []):
             updater = getattr(impl, "update_control", None)
             if updater is not None:
-                updater(target, float(value))
+                updater(target, value)
+
+    @property
+    def _seed_failed_mute(self) -> bool:
+        """True while a seed has failed closed AND its control is read in the
+        current switch positions (`live_when`; None = always). Evaluated each
+        chunk, so switching a guard on after its seed failed mutes from then
+        and switching it off releases (SPEC §4.9.4)."""
+        return any(
+            latch.failed_closed and (
+                latch.live_when is None
+                or _eval_control_expr(latch.live_when, self._controls) != 0.0
+            )
+            for latch in getattr(self, "_seed_latches", {}).values()
+        )
 
     # -- Helpers ----------------------------------------------------------
 
@@ -2735,6 +2809,10 @@ def control_defaults(ir: IRProtocol) -> dict[str, float]:
             elif control.default.unit == "min":
                 val *= 60_000.0
             out[control.canonical_name] = val
+        elif isinstance(control.default, IRBoolLit):
+            # A switch (SPEC §4.9.6): on is 1.0, off is 0.0 — the values
+            # `set_control` takes for it.
+            out[control.canonical_name] = 1.0 if control.default.value else 0.0
         else:
             out[control.canonical_name] = 0.0
     return out

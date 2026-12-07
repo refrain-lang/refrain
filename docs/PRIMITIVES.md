@@ -60,6 +60,17 @@ Used heavily in output gating:
 audio_gain = reward.event.holds ? reward.continuous : 0
 ```
 
+A **switch conditional** is the other form: its condition is a `boolean`
+control (a run-time on/off switch) and both branches are control expressions —
+numbers, numeric controls, `+ - * /`, nested switches. It is a scalar, accepted
+wherever a control reference is, and as an operand inside a stream expression
+(SPEC §4.9.6):
+
+```refrain
+type    = absolute(value: drowsy_guard ? drowsy_guard_uv : 1000000000 uV)
+formula = "emg_smooth" / (artifact_guard ? margin : 1)
+```
+
 ### Unit safety
 
 The compiler rejects unit-incompatible operations:

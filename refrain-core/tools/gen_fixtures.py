@@ -174,11 +174,57 @@ def _generate_setcontrol(ir) -> None:
     )
 
 
+# --- run-time switch flip scenario (IR-JSON 0.10) ---------------------------
+#
+# `switch_guard` compiles once; this schedule flips its switches mid-session
+# and retunes a guarded level while its switch is off. `switch.rs` replays the
+# same schedule against the Rust core. Chunks are 32 samples (1/8 s): the
+# warm-up is chunks 0-23, the first clench chunks 48-55, the second 88-91.
+SWITCH_STEM = "switch_guard"
+SWITCH_SCHEDULE = (
+    (40, "muscle_guard", 0.0),   # guard off before the first clench
+    (60, "emg_limit_uv", 30.0),  # retune the guarded level while it is off
+    (80, "muscle_guard", 1.0),   # back on (at 30 uV) before the second clench
+    (96, "strict", 1.0),         # percentile target smr_pct -> smr_pct + 10
+    (104, "boost", 1.0),         # formula operand 1 -> boost_gain
+    (112, "floor_on", 0.0),      # absolute floor -> 0 uV
+)
+
+
+def _generate_switch_flip(ir, signal: np.ndarray) -> None:
+    """Emit `switch_guard_flip.events.json` / `.taps.json` / `.schedule.json`:
+    the static run's IR and signal, with `SWITCH_SCHEDULE` applied through
+    `set_control` before the scheduled chunk. Warm-up intact (the seed fires)."""
+    ev = Evaluator.live(
+        ir, sample_rate_hz=SAMPLE_RATE_HZ, channel_names=("Cz",), record_streams=True,
+        backend="python"
+    )
+    ev.start(skip_warmup=False)
+    events: list[dict] = []
+    taps: list[dict] = []
+    for i in range(signal.shape[0] // CHUNK_SIZE):
+        for at, name, value in SWITCH_SCHEDULE:
+            if at == i:
+                ev.set_control(name, value)
+        for e in ev.step_chunk(signal[i * CHUNK_SIZE : (i + 1) * CHUNK_SIZE]):
+            events.append({
+                "timestamp_s": e.timestamp_s, "channel": e.channel,
+                "kind": e.kind, "value": e.value,
+            })
+        taps.append({k: float(v) for k, v in ev.last_taps().items()})
+    schedule = [{"at_chunk": at, "name": n, "value": v} for at, n, v in SWITCH_SCHEDULE]
+    (FIX / f"{SWITCH_STEM}_flip.events.json").write_text(json.dumps(events))
+    (FIX / f"{SWITCH_STEM}_flip.taps.json").write_text(json.dumps(taps))
+    (FIX / f"{SWITCH_STEM}_flip.schedule.json").write_text(json.dumps(schedule))
+    print(f"{SWITCH_STEM}_flip: events+taps+schedule written; events = {len(events)}")
+
+
 # Protocols whose output channels actually emit events (the others are
 # pure-DSP micro corpora with no `output` bindings to compare).
 EVENT_BEARING = frozenset({
     "micro_05_reward", "realistic_smr", "micro_09_inhibit", "composite_smr_theta",
     "micro_14_tolerance", "micro_15_artifact_gate", "reseed_staged",
+    "switch_guard",
 })
 
 # Tap-rich protocols for the `taps.rs` golden-vector compare. `realistic_smr`
@@ -192,6 +238,7 @@ EVENT_BEARING = frozenset({
 # with it.
 TAP_BEARING = frozenset({
     "realistic_smr", "micro_09_inhibit", "micro_15_artifact_gate", "reseed_staged",
+    "switch_guard",
 })
 
 
@@ -269,6 +316,8 @@ def generate(
     # REUSES the just-resolved `ir` and the same chunk size / seed.
     if stem == SETCONTROL_STEM:
         _generate_setcontrol(ir)
+    if stem == SWITCH_STEM:
+        _generate_switch_flip(ir, signal)
 
 
 def _gen_advisor_fixtures() -> None:
@@ -416,11 +465,12 @@ if __name__ == "__main__":
     # one-channel guard).
     generate("micro_passthrough_identity", channels=("Cz",))
     # Baseline-seeding conformance fixture (§2.6): the seed fires only during
-    # warmup, so this is one of the four stems generated with
-    # skip_warmup=False — the others are `seed_exprpos`, `seed_scale_emg` and
-    # `reseed_staged` below. Every other stem in this file takes the
-    # corpus-wide skip_warmup=True. docs/CONFORMANCE.md §3 names the same four
-    # as its exception to step 3; add a stem in both places if a fifth appears.
+    # warmup, so this is one of the five stems generated with
+    # skip_warmup=False — the others are `seed_exprpos`, `seed_scale_emg`,
+    # `reseed_staged` and `switch_guard` below. Every other stem in this file
+    # takes the corpus-wide skip_warmup=True. docs/CONFORMANCE.md §3 names the
+    # same five as its exception to step 3; add a stem in both places if a
+    # sixth appears.
     # A constant-fill signal makes the seeded percentile exact by
     # construction.
     # amp=None so the resolver's chosen rate is exactly 256 Hz (the rate this
@@ -488,11 +538,11 @@ if __name__ == "__main__":
         signal=_emg_signal,
         amp=None,
     )
-    # Block-boundary re-seeding (SPEC §4.13): the fourth and last
+    # Block-boundary re-seeding (SPEC §4.13): the fourth
     # `skip_warmup=False` stem, for the same reason as the three above — a
     # re-seed measures the signal since the warm-up seed, so the warm-up has
-    # to happen. `docs/CONFORMANCE.md` §3 names the same four; add a stem in
-    # both places if a fifth appears.
+    # to happen. `docs/CONFORMANCE.md` §3 names the same five; add a stem in
+    # both places if a sixth appears.
     #
     # The signal is constant within each phase, so every percentile in the
     # vector is exact by construction and nothing depends on filter settling:
@@ -512,6 +562,17 @@ if __name__ == "__main__":
         channels=("Cz",),
         skip_warmup=False,
         signal=_reseed_signal,
+        amp=None,
+    )
+    # Run-time switches (IR-JSON 0.10): a fifth `skip_warmup=False` stem, so
+    # the guard's seed fires and its `live_when` is exercised; the same
+    # noise-plus-two-clenches signal as `seed_scale_emg`, for the same
+    # reasons. `_generate_switch_flip` adds the mid-session flip schedule.
+    generate(
+        "switch_guard",
+        channels=("Cz",),
+        skip_warmup=False,
+        signal=_emg_signal,
         amp=None,
     )
     # Advisor parity fixtures (advisor_parity.rs): tracer output over every

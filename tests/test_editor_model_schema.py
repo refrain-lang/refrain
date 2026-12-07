@@ -261,4 +261,6 @@ def test_every_in_repo_protocol_in_the_subset_validates_against_the_model_schema
             continue
         validate_model(d["model"])
         validated += 1
-    assert (len(CORPUS), validated) == (40, 17)
+    # 41st: bench/protocols/switch_guard.refrain, outside the editor subset
+    # (its `bandpower` formula derive has no editor block).
+    assert (len(CORPUS), validated) == (41, 17)

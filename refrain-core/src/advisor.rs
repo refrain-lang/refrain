@@ -49,7 +49,14 @@ pub fn reward_checks(event: Option<&Expr>) -> (Vec<&Expr>, &'static str) {
 fn walk(e: &Expr, p: &Protocol, seen: &mut BTreeSet<String>, out: &mut BTreeSet<String>) {
     match e {
         Expr::ControlRef { target, .. } => {
-            out.insert(bare(target).to_string());
+            // A computed control (IR-JSON 0.10) is the compiler's: what feeds
+            // this site is every declared control its expression reads.
+            match p.computed_controls.get(bare(target)) {
+                Some(c) => walk(&c.expr, p, seen, out),
+                None => {
+                    out.insert(bare(target).to_string());
+                }
+            }
         }
         Expr::StreamRef { target, .. } => {
             if target.starts_with("derive/") && seen.insert(target.clone()) {

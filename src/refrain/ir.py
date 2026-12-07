@@ -159,6 +159,16 @@ class IRConditional(IRExpr):
 
 
 @dataclass(frozen=True, slots=True)
+class IRSwitch(IRConditional):
+    """A *switch conditional* `sw ? a : b` (SPEC §4.9.6): `cond` is an
+    `IRControlRef` to a `boolean` control and both branches are control
+    expressions (number literals, numeric control refs, `+ - * /`, nested
+    switches). A subclass, so every walker that handles `IRConditional` sees
+    the controls it reads; `refrain.control_expr.lower_protocol` turns each
+    one into a computed control before an engine runs it."""
+
+
+@dataclass(frozen=True, slots=True)
 class IRBlockExpr(IRExpr):
     """`phase { ... }`, `frequency { ... }`, `voltage { ... }`, etc.
 
@@ -306,6 +316,11 @@ class IRControlSeed:
     # which is what an absent `scale` resolves to, so a protocol that does not
     # declare one emits byte-identical IR-JSON.
     scale: float = 1.0
+    # When a failed (fail-closed) seed mutes the output (SPEC §4.9.4): a
+    # boolean expression over switch `IRControlRef`s, built from
+    # `IRConditional` / `IRBoolLit`. None means always — the control is read
+    # outside any switch conditional, which is every protocol without one.
+    live_when: IRExpr | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -554,6 +569,7 @@ __all__ = [
     "IRSession",
     "IRStreamRef",
     "IRStringLit",
+    "IRSwitch",
     "IRThreshold",
     "IRThresholdRef",
     "IRTuple",

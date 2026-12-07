@@ -5,6 +5,59 @@ based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/) — minor
 bumps are additive; major bumps may break compatibility.
 
+## [Unreleased]
+
+### Added
+
+- **Run-time on/off switches: `boolean` controls (IR-JSON 0.10).** A guard
+  that used to be a compile-time `mode` (`drowsy_guard == "on" ? limit :
+  1000000000 uV`, one compiled document per position) can now be a switch a
+  host flips mid-session, with both positions coming from one document
+  (`docs/SPEC.md` §4.9.6):
+
+  ```refrain
+  drowsy_guard = boolean { default = false; label = "Drowsiness guard"; live_tunable = true }
+  ...
+  type = absolute(value: drowsy_guard ? drowsy_guard_uv : 1000000000 uV)
+  ```
+
+  - A switch's only use is as the condition of `sw ? a : b`, where both
+    branches are *control expressions* (number literals, numeric controls,
+    `+ - * /`, nested switches) of the same dimensions. It is accepted wherever
+    a control reference is accepted as an argument (`absolute(value:)` in
+    thresholds and inhibits, `percentile(target_pct:)`, ...) and as an operand
+    in a stream expression. Every other use — arithmetic, comparison, a bare
+    argument, choosing streams or constructor calls — is a `ResolveError` that
+    says what a switch can do (and, for constructors, that choosing a kind of
+    threshold needs a `mode`). `boolean` refuses `range`, `log`, `seed`,
+    `autopilot` and `tune_strategy` by name.
+  - The compiler lowers each switch-holding control expression to a
+    **computed control** (`control/@0`, ...): the slot holds an ordinary
+    `control_ref`, and the expression travels in a new top-level
+    `computed_controls` object. Both engines re-evaluate a computed control
+    when a control it reads changes (host `set_control`, a seed fire, a block
+    re-seed, applied advice) and route it through the existing bindings in the
+    same chunk, so every slot live for a control is live for a switch.
+  - Hosts: a switch is a `controls` entry with `type_kind: "boolean"` and a
+    `bool` node default. Compile-time `settings` take `true`/`false` or `1`/`0`
+    (anything else is `wrong_type`; a switch in `bindings` is refused with a
+    pointer to `settings`). At run time `set_control(name, 1.0)` is on and
+    `0.0` off; any other value is refused (`ValueError` in Python, an error from
+    the Rust core), and an `@N` name is not a control.
+  - **A failed seed mutes only while its control is read.** A guard's seeded
+    level is now in the document in both positions; a seed whose control is
+    read only under switches carries a `live_when`, and a seed that cannot
+    complete mutes the session only while that holds. A switched-off guard's
+    seed still measures, fires and reports.
+  - IR-JSON **0.10** (`ir-json-v0.10.schema.json`) is emitted only for a
+    document with computed controls or a seed `live_when`; every other
+    protocol's IR-JSON is byte-identical. The Rust core accepts `"0.10"`; an
+    older core refuses such a document at load. Version tags are compared by
+    membership everywhere (`"0.10"` sorts before `"0.9"` as text).
+  - The advisor and resolver traces treat a computed control as the declared
+    controls it reads; the fuzzer reads a switch at its default position.
+    New golden vectors: `switch_guard` and the `switch_guard_flip` schedule.
+
 ## [0.30.0] — 2026-12-04
 
 ### Changed
