@@ -1002,13 +1002,79 @@ type = emg_guard_style == "baseline"
          : percentile(target_pct: artifact_guard ? artifact_strictness : 100, window: 2 min)
 ```
 
-**How it runs: computed controls.** The compiler lowers every control expression that holds a switch into a reference to a compiler-synthesised **computed control** — `control/@0`, `control/@1`, ... (`@` cannot appear in an identifier, so the names never collide). The slot holds an ordinary `control_ref` whose `default` is the expression's value at the declared defaults; the expression travels beside the document (`computed_controls`, IR-JSON 0.10). When a declared control a computed control reads changes — a host `set_control`, a seed firing, a block re-seed, an applied advice — the engine re-evaluates the computed control and routes its new value through the same bindings a `control_ref` has, in the same chunk. A value that did not move is not routed, so retuning a guard's level while its switch is off touches nothing. A slot is therefore exactly as live for a switch as it is for a plain control: live for every slot `set_control` reaches (absolute limits, percentile targets, sigmoid midpoints, smooth `tau`, hold durations, reward weights, expression operands), and fixed at compile time for the slots baked into coefficients (a filter's band edges), which no `set_control` reaches either.
+**How it runs: computed controls.** The compiler lowers every control expression that holds a switch (and, in a fixed argument slot, one that is plain arithmetic on controls — §4.9.7) into a reference to a compiler-synthesised **computed control** — `control/@0`, `control/@1`, ... (`@` cannot appear in an identifier, so the names never collide). The slot holds an ordinary `control_ref` whose `default` is the expression's value at the declared defaults; the expression travels beside the document (`computed_controls`, IR-JSON 0.10). When a declared control a computed control reads changes — a host `set_control`, a seed firing, a block re-seed, an applied advice — the engine re-evaluates the computed control and routes its new value through the same bindings a `control_ref` has, in the same chunk. A value that did not move is not routed, so retuning a guard's level while its switch is off touches nothing. A slot is therefore exactly as live for a switch as it is for a plain control: live for every slot `set_control` reaches (absolute limits, percentile targets, sigmoid midpoints, smooth `tau`, hold durations, reward weights, expression operands), and fixed at compile time for the slots baked into coefficients (a filter's band edges), which no `set_control` reaches either.
 
 Durations inside a control expression are held in milliseconds, the unit a `duration` control's value is held in, so `guard ? 2 s : 250 ms` is 2000 or 250 wherever it lands. In a stream-expression operand this differs from a bare duration *literal* there, which the engines read at face value (`2 s` as 2) — the same difference a `duration` control already has in that position.
 
 **Setting a switch.** At compile time, `settings = {"drowsy_guard": true}` (or `false`, or the numbers `1`/`0`) makes that position the default, exactly as a numeric setting does for a numeric control; anything else is refused as `wrong_type`, a switch in `bindings` is refused with a message pointing at `settings`, and a setting for a switch nothing reads is refused as `unused`. A switch read only as a condition, and the controls in its branches, are read. At run time, `set_control("drowsy_guard", 1.0)` turns it on and `0.0` off; any other value is an error, and a computed control's name is not a control a host can set.
 
 **Off is not dead code.** With a `mode` in the off position the guard's controls were unreferenced, so their seed was dropped (dead-seed elimination, §4.9.4). With a switch they are referenced in both positions: the seed is always in the document, measures during warm-up, and fires — and a failed one mutes only while the switch is on (§4.9.4, `live_when`).
+
+#### 4.9.7 Arithmetic on controls in argument slots
+
+A **control expression** with no switch in it — number literals, numeric
+controls and `+ - * /` — is accepted wherever a single control reference is
+accepted as a primitive's argument, so one control can drive several related
+parameters:
+
+```refrain
+controls {
+  alpha_peak = frequency { default = 10 Hz; range = (7 Hz, 13 Hz) }
+  limit_uv   = voltage   { default = 4 uV;  range = (1 uV, 20 uV); live_tunable = true }
+  settle     = duration  { default = 250 ms; range = (100 ms, 2 s); live_tunable = true }
+}
+
+bandpass(center: alpha_peak / 2, bandwidth: ratio(1.25), order: 4)   // theta from the alpha peak
+bandpass(band: (alpha_peak - 2 Hz, alpha_peak + 2 Hz), order: 4)
+absolute(value: limit_uv * 2)
+dwell(condition: above("alpha", "alpha_t"), duration: settle + 100 ms)
+```
+
+Arithmetic over literals alone still folds to one literal at resolve time
+(`steepness: 0 - 3`); this section is about expressions that read a control.
+
+**How it runs.** Exactly as a switch conditional does (§4.9.6): the compiler
+lowers the expression to a **computed control** (`control/@N`, IR-JSON 0.10),
+the slot holds an ordinary `control_ref` whose `default` is the expression's
+value at the declared defaults, and the engines re-evaluate it whenever a
+control it reads changes. Only an expression filling a **fixed argument slot**
+is lowered — an argument the primitive's constructor reads once (a band centre
+or edge, `absolute(value:)`, `percentile(target_pct:)`, `sigmoid(midpoint:)`,
+`smooth(tau:)`, a hold's `duration:`, `ratio(R)`) and a reward component's
+`weight`. The same arithmetic as an operand of a stream expression
+(`"emg" / (margin * 2)`, `above("alpha", limit_uv * 2)`) is stream arithmetic,
+as it always was, and its document is unchanged.
+
+**How live it is.** As live as the slot is for a plain control reference, no
+more and no less:
+
+| Slot | When the control changes at run time |
+|---|---|
+| A filter's band — `bandpass(center:)`, `bandpass(band:)`, the `band` of `bandpower`, `coherence`, `band_envelope` | **Nothing moves.** The coefficients are designed when the protocol is compiled, from the control's `default` or the compile-time `settings` value that replaces it. Recompile to change it. Every band derived from one control therefore moves together or not at all. (Live coefficient recompute, §7.7, is not implemented by either engine yet; see `docs/EMBEDDING.md`.) |
+| `absolute(value:)`, `percentile(target_pct:)`, `sigmoid(midpoint:)`, `smooth(tau:)`, the `duration:` of `hold_for` and `dwell_rearm`, a reward `weight` | Follows the control in the same chunk, through the arithmetic. |
+| The `duration:` of a `dwell` | Read once, when the evaluator is built — for a plain control too. |
+
+**Units.** Dimensions follow the arithmetic (§2.5): Hz divided by a number is
+Hz, uV times a number is uV, `settle + 100 ms` is a duration, and `+`/`-`
+need matching dimensions. Two further checks apply to an argument:
+
+- A **band centre or edge must be a frequency** (or a bare number, read as
+  Hz). `center: limit_uv / 2`, `center: alpha_peak * alpha_peak` and
+  `band: (250 ms, alpha_peak)` are `ResolveError`s naming the slot and the
+  line; so, now, are a literal or plain control of the wrong unit
+  (`center: 5 uV`), which used to run as that many Hz. A stream, a call or a
+  run-time condition in a band slot is refused as well.
+- An expression may not **turn a duration into a frequency or the reverse, or
+  multiply the two** (`1 / settle`, `1 / alpha_peak` as a duration,
+  `alpha_peak * settle`). The dimensions would check, but a duration is
+  counted in milliseconds and a frequency in Hz, so the value would be a
+  thousand times off; it is a `ResolveError` rather than a silent rescale.
+
+A band that reaches the Nyquist frequency at the declared defaults is refused
+at resolve time, whether the edge is a literal, a control or arithmetic.
+
+**On the wire** the document is tagged `"0.10"` only when it holds such an
+expression; every protocol that compiled before compiles to the same bytes.
 
 ### 4.10 `session`
 

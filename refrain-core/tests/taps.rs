@@ -150,3 +150,12 @@ fn micro_15_artifact_gate_taps_equivalent() {
     // the label does move.
     run_taps("micro_15_artifact_gate");
 }
+
+#[test]
+fn micro_17_control_arith_taps_equivalent() {
+    // Thresholds whose level and percentile target are arithmetic on a
+    // control (`floor_uv * 2`, `reward_pct / 2 + 10`), over bands whose centre
+    // and edges are arithmetic on one peak: `threshold/*` and `derive/*` read
+    // as Python's do at the computed defaults.
+    run_taps("micro_17_control_arith");
+}

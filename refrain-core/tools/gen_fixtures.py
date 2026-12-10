@@ -219,12 +219,63 @@ def _generate_switch_flip(ir, signal: np.ndarray) -> None:
     print(f"{SWITCH_STEM}_flip: events+taps+schedule written; events = {len(events)}")
 
 
+# --- control arithmetic retune scenario (IR-JSON 0.10) ----------------------
+#
+# `micro_17_control_arith` feeds fixed argument slots with arithmetic on
+# controls, each lowered to a computed control. This schedule moves the
+# controls mid-session; `control_arith.rs` replays it against the Rust core.
+# Chunks are 32 samples (1/8 s) and the run skips warm-up like the rest of the
+# micro corpus. The last entry is there to pin what does NOT move: a filter's
+# band is fixed when the protocol is compiled, so retuning the peak the three
+# bands derive from changes no stream on either engine.
+CONTROL_ARITH_STEM = "micro_17_control_arith"
+CONTROL_ARITH_SCHEDULE = (
+    (40, "floor_uv", 1.0),     # alpha_t 1.6 -> 2.0 uV; sigmoid midpoint 0 -> 0.2 uV
+    (56, "reward_pct", 80.0),  # theta target percentile 40 -> 50
+    (72, "settle", 200.0),     # alpha smoothing 225 -> 325 ms (a dwell reads its duration once)
+    (88, "alpha_peak", 8.0),   # band slots are compile-time: nothing moves
+)
+
+
+def _generate_control_arith_retune(ir, signal: np.ndarray) -> None:
+    """Emit `micro_17_control_arith_retune.events.json` / `.taps.json` /
+    `.schedule.json`: the static run's IR and signal, with
+    `CONTROL_ARITH_SCHEDULE` applied through `set_control` before the
+    scheduled chunk."""
+    ev = Evaluator.live(
+        ir, sample_rate_hz=SAMPLE_RATE_HZ, channel_names=CHANNELS, record_streams=True,
+        backend="python"
+    )
+    ev.start(skip_warmup=True)
+    events: list[dict] = []
+    taps: list[dict] = []
+    for i in range(signal.shape[0] // CHUNK_SIZE):
+        for at, name, value in CONTROL_ARITH_SCHEDULE:
+            if at == i:
+                ev.set_control(name, value)
+        for e in ev.step_chunk(signal[i * CHUNK_SIZE : (i + 1) * CHUNK_SIZE]):
+            events.append({
+                "timestamp_s": e.timestamp_s, "channel": e.channel,
+                "kind": e.kind, "value": e.value,
+            })
+        taps.append({k: float(v) for k, v in ev.last_taps().items()})
+    schedule = [
+        {"at_chunk": at, "name": n, "value": v} for at, n, v in CONTROL_ARITH_SCHEDULE
+    ]
+    (FIX / f"{CONTROL_ARITH_STEM}_retune.events.json").write_text(json.dumps(events))
+    (FIX / f"{CONTROL_ARITH_STEM}_retune.taps.json").write_text(json.dumps(taps))
+    (FIX / f"{CONTROL_ARITH_STEM}_retune.schedule.json").write_text(json.dumps(schedule))
+    print(
+        f"{CONTROL_ARITH_STEM}_retune: events+taps+schedule written; events = {len(events)}"
+    )
+
+
 # Protocols whose output channels actually emit events (the others are
 # pure-DSP micro corpora with no `output` bindings to compare).
 EVENT_BEARING = frozenset({
     "micro_05_reward", "realistic_smr", "micro_09_inhibit", "composite_smr_theta",
     "micro_14_tolerance", "micro_15_artifact_gate", "reseed_staged",
-    "switch_guard",
+    "switch_guard", "micro_17_control_arith",
 })
 
 # Tap-rich protocols for the `taps.rs` golden-vector compare. `realistic_smr`
@@ -238,7 +289,7 @@ EVENT_BEARING = frozenset({
 # with it.
 TAP_BEARING = frozenset({
     "realistic_smr", "micro_09_inhibit", "micro_15_artifact_gate", "reseed_staged",
-    "switch_guard",
+    "switch_guard", "micro_17_control_arith",
 })
 
 
@@ -318,6 +369,8 @@ def generate(
         _generate_setcontrol(ir)
     if stem == SWITCH_STEM:
         _generate_switch_flip(ir, signal)
+    if stem == CONTROL_ARITH_STEM:
+        _generate_control_arith_retune(ir, signal)
 
 
 def _gen_advisor_fixtures() -> None:
@@ -456,6 +509,7 @@ if __name__ == "__main__":
         "micro_14_tolerance",
         "micro_15_artifact_gate",
         "micro_16_band_envelope_weighted",
+        "micro_17_control_arith",
         "realistic_smr",
         "composite_smr_theta",
     ):

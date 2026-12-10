@@ -5119,6 +5119,7 @@
     "bench/protocols/seed_scale_emg.refrain",
     "bench/protocols/reseed_staged.refrain",
     "bench/protocols/micro_16_band_envelope_weighted.refrain",
-    "bench/protocols/switch_guard.refrain"
+    "bench/protocols/switch_guard.refrain",
+    "bench/protocols/micro_17_control_arith.refrain"
   ]
 }

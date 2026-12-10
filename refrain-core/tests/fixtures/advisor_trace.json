@@ -327,6 +327,41 @@
   "check_controls": [],
   "inhibit_controls": []
  },
+ "micro_17_control_arith.ir.json": {
+  "bundles": {
+   "": {
+    "combine": "all",
+    "checks": [
+     {
+      "name": null,
+      "knob": null,
+      "higher_is": null,
+      "controls": [
+       "alpha_peak",
+       "floor_uv",
+       "settle"
+      ]
+     },
+     {
+      "name": null,
+      "knob": null,
+      "higher_is": null,
+      "controls": [
+       "alpha_peak",
+       "reward_pct"
+      ]
+     }
+    ]
+   }
+  },
+  "check_controls": [
+   "alpha_peak",
+   "floor_uv",
+   "reward_pct",
+   "settle"
+  ],
+  "inhibit_controls": []
+ },
  "micro_passthrough_identity.ir.json": {
   "bundles": {},
   "check_controls": [],

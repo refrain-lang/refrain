@@ -1105,7 +1105,7 @@ def _in_subset_corpus():
 
 def test_the_in_repo_subset_is_the_size_this_suite_believes_it_is():
     """The reach of the test below, as a number rather than as a claim that
-    nothing else exists. 41 protocols under the two trees, 17 of which the
+    nothing else exists. 42 protocols under the two trees, 17 of which the
     editor admits. Both counts are tripwires: a protocol joining the corpus,
     or a matcher widening the subset, should land here and be looked at rather
     than silently change what the round-trip gate covered.
@@ -1117,8 +1117,12 @@ def test_the_in_repo_subset_is_the_size_this_suite_believes_it_is():
     The 41st is bench/protocols/switch_guard.refrain, the run-time switch
     golden vector, out of the subset because its `bandpower` formula derive has
     no editor block (a switch inside a subset protocol does round-trip:
-    tests/test_resolve_switch.py pins that)."""
-    assert len(CORPUS) == 41
+    tests/test_resolve_switch.py pins that).
+
+    The 42nd is bench/protocols/micro_17_control_arith.refrain, the
+    control-arithmetic golden vector, out of the subset because it declares a
+    `duration` control, a kind the editor does not render."""
+    assert len(CORPUS) == 42
     assert len(_in_subset_corpus()) == 17
 
 

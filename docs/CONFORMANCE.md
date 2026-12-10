@@ -213,6 +213,14 @@ level retuned while its switch is off); compare `.events.json` and
 `.taps.json` to the references. `refrain-core/tests/switch.rs` is the Rust
 replay.
 
+For `micro_17_control_arith_retune` (IR-JSON 0.10): replay
+`micro_17_control_arith.ir.json` over the `micro_17_control_arith.io.json`
+signal with warm-up skipped, as in step 3; before each chunk, apply every
+entry of `micro_17_control_arith_retune.schedule.json` whose `at_chunk` is
+that chunk; compare `.events.json` and `.taps.json` to the references. The
+last entry retunes the control three filter bands derive from and must change
+nothing. `refrain-core/tests/control_arith.rs` is the Rust replay.
+
 **Exception — `seed_smr_baseline`, `seed_exprpos`, `seed_scale_emg`,
 `reseed_staged` and `switch_guard`:** baseline-seeding (§2.6) controls are seeded from a statistic
 measured *only during warmup*, so these five bundles are generated with
@@ -251,9 +259,10 @@ disagreement in a reward event is a genuine failure.
 
 Each row maps a fixture stem to the primitives and features it exercises.
 
-**Reach of this table: it is a guide, not an inventory.** It lists 17 of the 32
-bundles in `refrain-core/tests/fixtures/` (31 stems with their own `.ir.json`,
-plus `realistic_smr_setcontrol`, which replays `realistic_smr.ir.json`). The 15
+**Reach of this table: it is a guide, not an inventory.** It lists 21 of the 36
+bundles in `refrain-core/tests/fixtures/` (33 stems with their own `.ir.json`,
+plus `realistic_smr_setcontrol`, `switch_guard_flip` and
+`micro_17_control_arith_retune`, which replay another stem's `.ir.json`). The 15
 it does not describe are `advisor_ap`, `advisor_two_band`,
 `autopilot_alpha_theta`, `autopilot_staged`, `composite_smr_theta`,
 `micro_10_autocorr`, `micro_11_control_expr`, `micro_12_control_param_slots`,
@@ -278,6 +287,8 @@ listing as the authoritative corpus, never this table.
 | `micro_14_tolerance` | Hold dip tolerance (`dwell` with baked `tolerance_samples`; IR-JSON v0.6) paired with a `reward.event.holds`-gated continuous channel, so a disagreement about the dip counter shows up as a whole output value rather than a rounding difference |
 | `micro_15_artifact_gate` | Inhibit `kind = "artifact"` — the observability mask, checked before the condition, so artifact-gated samples freeze a hold's streak and dip counter instead of resetting them (IR-JSON v0.6). Covers both hold paths in one bundle: a `hold_for` bound directly in `output { }` and a `dwell` reward event. `release: 350 ms` outlasts the 100 ms tolerance, which is the case the label has to survive |
 | `micro_16_band_envelope_weighted` | `band_envelope(kind: "weighted")` — the same stage as `micro_13_band_envelope` fed a different baked tap vector: longer (the delay plus three bandwidth-periods) and not symmetric about the delay tap (IR-JSON v0.5, unchanged: `kind` selects the taps Python bakes and an engine reads them off the wire, so it needs no knowledge of the argument). Same band and channel as `micro_03_envelope` and `micro_13_band_envelope`, at a shorter declared latency. |
+| `micro_17_control_arith` | Arithmetic on controls in fixed argument slots, each lowered to a computed control (`computed_controls` with `binop` expressions and no switch; IR-JSON v0.10): three bands from one `alpha_peak` control — `center: alpha_peak`, `center: alpha_peak / 2` and `band: (alpha_peak / 4 - 0.5 Hz, alpha_peak / 4 + 0.5 Hz)`, coefficients baked from the computed defaults — plus an absolute level, a percentile target, a hold duration, a smoothing constant and a sigmoid midpoint (`events.json`, `taps.json` present) |
+| `micro_17_control_arith_retune` | The same document with the controls behind the live slots retuned mid-session, then the peak the bands derive from: the live slots follow through the arithmetic, the bands do not move (`events.json`, `taps.json`, `schedule.json` present) |
 | `seed_scale_emg` | Seed `scale` multiplier (`percentile { target_pct = 50; scale = 3.0 }`; IR-JSON v0.6) — the worked per-person muscle limit at three times the trainee's own warm-up median, with `sqrt` putting the gate in amplitude so the multiplier means what the spec says. Generated `skip_warmup=False` |
 | `reseed_staged` | Block-boundary re-seeding (`reseed` plus the baked `reseed_holds` set; IR-JSON v0.6) — a staged session whose second block re-measures the threshold the first block trained against, resetting the downstream dwell streak and recording two `seed_report()` history entries. Generated `skip_warmup=False` |
 | `switch_guard` | Run-time switches (`boolean` controls lowered to `computed_controls`; IR-JSON v0.10) — an inhibit limit over a seeded control (the seed carries `live_when`), an absolute floor, a percentile target with arithmetic branches and a formula operand, each behind its own switch. Generated `skip_warmup=False` (`events.json`, `taps.json` present) |

@@ -121,10 +121,17 @@ def test_batch_aggregates_multiple_paths(tmp_path, capsys):
     # literal": its floor is `absolute(value: floor_on ? floor_uv : 0 uV)`,
     # which at the default reads `floor_uv`, a control — the skip the same
     # threshold folded by a mode gets. Skip bucket, `fuzzed` still 8.
+    # +1 total for micro_17_control_arith.refrain (the control-arithmetic
+    # golden-vector bench), which skips as "unsupported: center/bandwidth
+    # bandpass": its reward signals are bands written around one alpha peak
+    # (`center: alpha_peak`, `center: alpha_peak / 2`), and the fuzzer's
+    # `_band_from_call` only reads a literal `band: (lo Hz, hi Hz)` tuple —
+    # the gap alpha_theta_autopilot already sits in. Skip bucket, `fuzzed`
+    # still 8.
     rc = main(["fuzz", "bench/protocols", "examples",
                "--library", "examples", "--max-scenarios", "2"])
     out = "".join(capsys.readouterr())
-    assert "coverage: fuzzed 8 / total 41" in out
+    assert "coverage: fuzzed 8 / total 42" in out
     # Inc1 splits the old generic "single-condition reward" skip into specific,
     # feature-mapped reasons (so the breakdown maps to later increments); the
     # multi-leaf control-absolute fixture adds its own feature-mapped skip.

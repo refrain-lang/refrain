@@ -228,12 +228,49 @@ Bandpass filter via Butterworth biquad cascade. Two parametrizations supported:
 - **Edge-frequency form:** `band: (low, high)` — the standard.
 - **Center-bandwidth form:** `center: f, bandwidth: ratio(R)` — convenient for ORF-based protocols where center is a control. The helper `ratio(R)` is a constructor that means edges at `(center / sqrt(R), center * sqrt(R))`.
 
-State is reinitialized via warm-restart on coefficient change (see SPEC §7.7).
-
 ```refrain
 bandpass(band: (12 Hz, 15 Hz), order: 4)
 bandpass(center: orf, bandwidth: ratio(2.5))
 ```
+
+**A centre or an edge can be arithmetic on a control** (SPEC §4.9.7), so one
+control can place several related bands and an operator has one number to set
+rather than three to keep in step:
+
+```refrain
+controls { alpha_peak = frequency { default = 10 Hz; range = (7 Hz, 13 Hz) } }
+
+bandpass(center: alpha_peak,     bandwidth: ratio(1.25), order: 4)   // alpha, at the peak
+bandpass(center: alpha_peak / 2, bandwidth: ratio(1.25), order: 4)   // theta, at half of it
+bandpass(center: alpha_peak / 4, bandwidth: ratio(1.25), order: 4)   // delta, at a quarter
+bandpass(band: (alpha_peak - 2 Hz, alpha_peak + 2 Hz), order: 4)     // edges around it
+bandpass(band: (alpha_peak * 0.8, alpha_peak * 1.2), order: 4)       // edges in proportion
+```
+
+The expression may use number literals, numeric controls and `+ - * /`.
+
+**The unit is checked.** A centre or edge must come out as a frequency: Hz
+multiplied or divided by a plain number is Hz, and Hz plus or minus Hz is Hz.
+Anything else is refused at resolve time with the line it is on —
+`center: gain_uv / 2` (a voltage), `center: alpha_peak * alpha_peak`, an edge
+in `ms`. A bare number is read as Hz, as before. This applies to a literal and
+a plain control too: `center: 5 uV` and `center: <a voltage control>` used to
+run as that many Hz and are now errors. The same check covers the `band` of
+`bandpower`, `coherence` and `band_envelope`.
+
+**A band is fixed when the protocol is compiled.** The filter is designed once,
+from the control's `default` or the compile-time `settings` value that replaces
+it (`settings = {"alpha_peak": 9.5}` moves all five bands above together). A
+run-time `set_control` on that control does **not** retune the filter, on
+either engine — for a plain `center: alpha_peak` and for `alpha_peak / 2`
+alike, so bands derived from one control cannot drift apart mid-session. To
+change a person's peak, compile again with the new setting. (Live recompute of
+filter coefficients is deferred; see `docs/EMBEDDING.md`. When it arrives, a
+derived band will follow its control through the same binding a plain one
+uses.) Because the value
+is known at compile time, a band that reaches the Nyquist frequency at the
+declared defaults is refused at resolve time whether it is written as a
+literal, a control or arithmetic.
 
 ### `ratio`
 

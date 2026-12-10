@@ -170,6 +170,16 @@ fn micro_16_band_envelope_weighted_equivalent() {
 }
 
 #[test]
+fn micro_17_control_arith_equivalent() {
+    // Arithmetic on controls in fixed argument slots, each lowered to a
+    // computed control: a band centre at half the alpha peak and band edges
+    // around a quarter of it (coefficients baked from the computed defaults),
+    // plus a threshold level, percentile target, hold duration, smoothing
+    // constant and sigmoid midpoint. The retune run is in control_arith.rs.
+    run_protocol("micro_17_control_arith");
+}
+
+#[test]
 fn realistic_smr_equivalent() {
     run_protocol("realistic_smr");
 }

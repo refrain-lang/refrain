@@ -241,7 +241,11 @@ A `boolean` control (SPEC §4.9.6) is a guard a practitioner turns on and off
   unchanged). The change is live from the next chunk in every slot the switch
   chooses for.
 - **Names starting `@`** in `computed_controls` (IR-JSON 0.10) are the
-  compiler's own; they are not controls and `set_control` refuses them.
+  compiler's own; they are not controls and `set_control` refuses them. They
+  also appear for arithmetic on a control in an argument
+  (`bandpass(center: alpha_peak / 2, ...)`, SPEC §4.9.7), with no switch
+  involved. Set the declared control the expression reads; a slot baked into
+  filter coefficients moves only through a compile-time `settings` value.
 - **Seeds of a switched-off guard** still measure during warm-up and report in
   `seed_report()`. A seed that cannot complete mutes the session only while its
   guard is on: switching the guard on after such a failure mutes from then on,
