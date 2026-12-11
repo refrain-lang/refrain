@@ -263,4 +263,6 @@ def test_every_in_repo_protocol_in_the_subset_validates_against_the_model_schema
         validated += 1
     # 41st: bench/protocols/switch_guard.refrain, outside the editor subset
     # (its `bandpower` formula derive has no editor block).
-    assert (len(CORPUS), validated) == (41, 17)
+    # 42nd: bench/protocols/micro_17_control_arith.refrain, outside it too
+    # (it declares a `duration` control, a kind the editor does not render).
+    assert (len(CORPUS), validated) == (42, 17)

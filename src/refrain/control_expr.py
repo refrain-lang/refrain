@@ -18,6 +18,15 @@ the document (`computed_controls` in IR-JSON 0.10). A slot that is live for a
 per-slot code: the engines only have to re-evaluate a computed control when a
 control it reads changes, and route the new value through the same bindings.
 
+Arithmetic on controls with no switch in it (SPEC §4.9.7) is lowered the same
+way, but only where it fills a **fixed argument slot** — one a primitive's
+constructor reads once, such as `bandpass(center: alpha_peak / 2)` or
+`absolute(value: limit * 2)`. Those slots used to resolve and then crash the
+engine, which had a tree where it wanted a number. The same arithmetic as an
+operand of a stream expression (`"emg" / (margin * 2)`) already ran on both
+engines as stream arithmetic and is left exactly as it was, so no document
+that worked before changes by a byte.
+
 This module is the one place both the IR-JSON emitter and the pure-Python
 evaluator lower a protocol, so the two cannot disagree about names, order,
 dedup or default values.
@@ -83,6 +92,37 @@ def contains_switch(expr: IRExpr | None) -> bool:
 def is_switch_expr(expr: IRExpr | None) -> bool:
     """A control expression that holds a switch: exactly what gets lowered."""
     return is_control_expr(expr) and contains_switch(expr)
+
+
+def is_computed_expr(expr: IRExpr | None) -> bool:
+    """A control expression that computes something: anything but a bare
+    literal or a bare control ref. What a fixed argument slot cannot hold as
+    written, and so what is lowered there."""
+    return is_control_expr(expr) and not isinstance(expr, (IRNumberLit, IRControlRef))
+
+
+def fixed_slot_values(call: IRCall) -> list[IRExpr]:
+    """The argument values of `call` its constructor reads once (the static
+    arguments), as opposed to the streams it is stepped with.
+
+    Asks the evaluator's own classifier, so the lowering and the engine
+    cannot disagree about which slot is which. The `all_of`/`any_of` array is
+    left out with the conditions in it.
+    """
+    from .eval_ import _classify_call  # lazy: eval_ imports this module
+
+    try:
+        _static, dynamic = _classify_call(call)
+    except ValueError:
+        return []
+    stepped = {id(e) for e in dynamic}
+    return [
+        a.value
+        for a in call.args
+        if id(a.value) not in stepped
+        and not (isinstance(a.value, IRArray)
+                 and any(id(e) in stepped for e in a.value.elements))
+    ]
 
 
 def _children(expr: IRExpr) -> list[IRExpr]:
@@ -240,15 +280,17 @@ class _Lowerer:
         return IRControlRef(target=cc.target, dims=cc.dims, loc=expr.loc)
 
     def expr(self, expr):
-        """`expr` with every maximal switch-holding control expression replaced
+        """`expr` with every maximal switch-holding control expression, and
+        every computed control expression in a fixed argument slot, replaced
         by a computed control ref. Returns the SAME object when nothing in it
-        changes, so an unswitched protocol lowers to itself, node for node."""
+        changes, so a protocol with neither lowers to itself, node for node."""
         if expr is None:
             return None
         if is_switch_expr(expr):
             return self.ref(expr)
         if isinstance(expr, IRCall):
-            args = tuple(self.arg(a) for a in expr.args)
+            fixed = {id(v) for v in fixed_slot_values(expr)}
+            args = tuple(self.arg(a, fixed=id(a.value) in fixed) for a in expr.args)
             if all(n is o for n, o in zip(args, expr.args, strict=True)):
                 return expr
             return replace(expr, args=args)
@@ -274,8 +316,21 @@ class _Lowerer:
             return replace(expr, fields=fields)
         return expr
 
-    def arg(self, a: IRArg) -> IRArg:
-        value = self.expr(a.value)
+    def fixed(self, expr):
+        """The value of a fixed argument slot: arithmetic on controls becomes
+        a computed control, inside a tuple (`band: (f - 1 Hz, f + 1 Hz)`) as
+        well as on its own."""
+        if is_computed_expr(expr):
+            return self.ref(expr)
+        if isinstance(expr, (IRArray, IRTuple)):
+            elements = tuple(self.fixed(x) for x in expr.elements)
+            if all(n is o for n, o in zip(elements, expr.elements, strict=True)):
+                return expr
+            return replace(expr, elements=elements)
+        return self.expr(expr)
+
+    def arg(self, a: IRArg, *, fixed: bool = False) -> IRArg:
+        value = self.fixed(a.value) if fixed else self.expr(a.value)
         return a if value is a.value else replace(a, value=value)
 
 
@@ -290,14 +345,15 @@ def switch_defaults(ir: IRProtocol) -> dict[str, float]:
 def lower_protocol(
     ir: IRProtocol, defaults: Mapping[str, float] | None = None
 ) -> tuple[IRProtocol, dict[str, ComputedControl]]:
-    """Replace every switch-holding control expression with a computed control.
+    """Replace every switch-holding control expression, and every computed
+    control expression in a fixed argument slot, with a computed control.
 
     Walks the expressions the engines run, in a fixed order (derives,
     thresholds, inhibits — metric then threshold —, the reward's continuous,
     event, components' signal then weight, the reward bundles' continuous then
     event, then the output bindings), naming computed controls `@0`, `@1`, ...
     by first appearance; structurally identical expressions share one entry.
-    A protocol with no switch conditional comes back as the same object.
+    A protocol with neither comes back as the same object.
     """
     lw = _Lowerer(defaults if defaults is not None else switch_defaults(ir))
     derives = {
@@ -324,7 +380,10 @@ def lower_protocol(
         comps = []
         for c in r.components:
             sig = lw.expr(c.signal)
-            weight = lw.expr(c.weight)
+            # A weight is a fixed slot too: the Rust core reads a number or a
+            # control ref there and nothing else, so `weight = w * 2` ran on
+            # the Python engine and stopped the Rust one at construction.
+            weight = lw.fixed(c.weight)
             comps.append(c if sig is c.signal and weight is c.weight
                          else replace(c, signal=sig, weight=weight))
         comps_t = tuple(comps)
@@ -426,6 +485,8 @@ __all__ = [
     "contains_switch",
     "control_reads",
     "evaluate",
+    "fixed_slot_values",
+    "is_computed_expr",
     "is_computed_target",
     "is_control_expr",
     "is_switch_expr",

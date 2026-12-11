@@ -86,7 +86,8 @@ from .ir import (
     IRTuple,
     MASKED_HOLD_PRIMITIVES,
 )
-from .control_expr import is_switch_expr
+from .control_expr import evaluate as _evaluate_control_expr
+from .control_expr import is_computed_expr, is_control_expr, is_switch_expr
 from .control_expr import live_when as _seed_live_when
 from .primitives import PrimitiveSpec, ResolvedArg, ResourceBudget
 from .types_ import (
@@ -4101,6 +4102,9 @@ class _Resolver:
         _validate_kind_args(spec, resolved_args, call.loc)
         # Dimension-check the slots that compare a value against a signal.
         _validate_arg_dims(spec, arg_map, call.loc, _stream_input_hint)
+        # Arithmetic on controls in an argument, and the unit of a band slot.
+        _validate_control_arithmetic(spec, resolved_args, call.loc)
+        _validate_frequency_args(spec, resolved_args, call.loc)
         # Nyquist, before anything is emitted (was evaluator-construction only).
         self._validate_band_nyquist(spec, resolved_args, call.loc)
         # `coherence`: a band too narrow to average, same stage, same reason.
@@ -4176,11 +4180,32 @@ class _Resolver:
             return
         nyq = fs / 2.0
 
+        defaults: dict[str, float] | None = None
+
         def _hz(expr: IRExpr) -> float | None:
-            """The literal value of a frequency expression, or None if it is a
-            control ref or expression we cannot evaluate statically."""
+            """The value of a frequency expression, or None if it is not one.
+
+            A literal is its own value. A frequency control, or arithmetic on
+            one (`alpha_peak * 2`), is read at the declared defaults — which
+            already hold any compile-time `settings` — because that is the
+            value the coefficients are designed from: a band is fixed when
+            the protocol is compiled, and no run-time `set_control` moves it.
+            """
+            nonlocal defaults
             if isinstance(expr, IRNumberLit) and expr.dims == FREQUENCY:
                 return float(expr.value)
+            if (
+                expr is not None
+                and not isinstance(expr, IRNumberLit)
+                and is_control_expr(expr)
+                and _control_expr_dims(expr) == FREQUENCY
+            ):
+                if defaults is None:
+                    defaults = self._control_default_values()
+                try:
+                    return _evaluate_control_expr(expr, defaults)
+                except KeyError:
+                    return None     # a control with no numeric default yet
             return None
 
         def _complain(edge: float, what: str) -> None:
@@ -4210,6 +4235,24 @@ class _Resolver:
             high = center + (bandwidth / 2.0 if bandwidth is not None else 0.0)
             if high >= nyq:
                 _complain(high, "implied band high edge")
+
+    def _control_default_values(self) -> dict[str, float]:
+        """Each numeric control's declared default by canonical target, and
+        each switch's position as 1.0/0.0 — what a control expression is
+        evaluated against at resolve time. Durations are in milliseconds, the
+        unit a duration control's value is held in (`eval_.control_defaults`,
+        which this mirrors for the controls resolved so far)."""
+        out: dict[str, float] = {}
+        for name, ctrl in self.controls.items():
+            default = ctrl.default
+            if isinstance(default, IRNumberLit):
+                out[f"control/{name}"] = (
+                    _to_milliseconds(default) if default.unit in _TIME_UNITS
+                    else float(default.value)
+                )
+            elif isinstance(default, IRBoolLit):
+                out[f"control/{name}"] = 1.0 if default.value else 0.0
+        return out
 
     def _validate_coherence_bins(self, spec: P.PrimitiveSpec, args: list[IRArg],
                                  loc: Loc | None) -> None:
@@ -4350,6 +4393,8 @@ class _Resolver:
         # A `sigmoid`/`linear` stage inside a pipeline compares its midpoint
         # against the previous stage, so it needs the same check as a call.
         _validate_arg_dims(spec, arg_map, call.loc, prev_type)
+        _validate_control_arithmetic(spec, resolved_args, call.loc)
+        _validate_frequency_args(spec, resolved_args, call.loc)
         self._validate_band_nyquist(spec, resolved_args, call.loc)
         self._state_kb += spec.budget.state_kb
         self._worst_case_us += spec.budget.worst_case_us
@@ -4662,6 +4707,112 @@ def _validate_arg_dims(
                 f"{spec.name}({param}: ...) must be dimensionless, got {got}",
                 loc=loc,
             )
+
+
+def _arg_slot_values(args: list[IRArg]):
+    """Each argument value with the name of its slot and where it was written;
+    the two elements of a tuple (`band: (low, high)`) one at a time."""
+    for a in args:
+        if isinstance(a.value, IRTuple):
+            for elt in a.value.elements:
+                yield a.name, elt, a.loc
+        else:
+            yield a.name, a.value, a.loc
+
+
+def _validate_control_arithmetic(
+    spec: P.PrimitiveSpec, args: list[IRArg], loc: Loc | None
+) -> None:
+    """Refuse argument arithmetic that turns a duration into a frequency, or
+    the reverse, or multiplies the two.
+
+    The dimensions of `1 / hold_time` are those of a frequency, so every
+    dimension check passes — but a duration control's value is held in
+    milliseconds and a frequency's in Hz, so the number that reaches the slot
+    is a thousand times off (`1 / 250 ms` would be read as 0.004 Hz, not
+    4 Hz). Dimensions here carry no scale, so this is refused rather than
+    silently rescaled. Scaling by a plain number, adding an offset in the same
+    unit, and a ratio of two like quantities all keep their scale and pass.
+    """
+    for name, value, at in _arg_slot_values(args):
+        if not is_computed_expr(value):
+            continue
+        signs = {
+            node.dims.time > 0
+            for node in _iter_subexprs(value)
+            if isinstance(node, (IRNumberLit, IRControlRef)) and node.dims.time
+        }
+        result = _control_expr_dims(value).time
+        if len(signs) > 1 or (result and signs and (result > 0) not in signs):
+            slot = f"{name}: ..." if name else "..."
+            raise ResolveError(
+                f"{spec.name}({slot}) turns a duration into a frequency, or "
+                "a frequency into a duration, or multiplies the two. A duration "
+                "is counted in milliseconds and a frequency in Hz, so the "
+                "result would be a thousand times off; declare a control in "
+                "the unit the slot needs instead",
+                loc=at or loc,
+            )
+
+
+def _validate_frequency_args(
+    spec: P.PrimitiveSpec, args: list[IRArg], loc: Loc | None
+) -> None:
+    """A band centre or edge is a fixed frequency, and says so at resolve time.
+
+    The registry has always declared these slots as frequencies
+    (`ParamSpec("center", "frequency")`, `band` with `dims=FREQUENCY`); nothing
+    enforced it, so `center: gain_uv` resolved and ran as that many Hz. With
+    arithmetic allowed in the slot (`center: alpha_peak / 2`) the unit is the
+    one check between an author and a silently wrong band, so it is made here:
+    Hz scaled by a plain number is still Hz, Hz plus Hz is Hz, and anything
+    else is refused with the line it is on. A bare number is still read as Hz,
+    as it always was.
+
+    A stream, a call or a run-time condition is refused too: the coefficients
+    are designed once, from one number, when the protocol is compiled.
+    """
+    # Every signature, not the one `_pick_signature` chose: its match is by
+    # argument count, and `bandpass(center:, bandwidth:, order:)` in a pipeline
+    # counts as the edge form.
+    params = [p for sig in spec.signatures for p in sig.params]
+    scalars = {p.name for p in params if p.kind == "frequency"}
+    pairs = {
+        p.name for p in params
+        if p.kind == "tuple_2_numbers" and p.dims == FREQUENCY
+    }
+    if not scalars and not pairs:
+        return
+    how = (
+        "write a number in Hz, a frequency control, or arithmetic that keeps "
+        "the unit (`alpha_peak / 2`, `alpha_peak - 1 Hz`)"
+    )
+
+    def check(value: IRExpr, what: str, at: Loc | None) -> None:
+        if not is_control_expr(value):
+            raise ResolveError(
+                f"{what} must be a fixed frequency, set when the protocol is "
+                f"compiled: {how}. It cannot be a stream, a call or a run-time "
+                "condition",
+                loc=at or loc,
+            )
+        dims = _control_expr_dims(value)
+        if not (dims.is_dimensionless or dims == FREQUENCY):
+            raise ResolveError(
+                f"{what} is {dims}, but it must be a frequency: {how}",
+                loc=at or loc,
+            )
+
+    pair = next(iter(pairs), None)
+    for a in args:
+        if a.name in scalars:
+            check(a.value, f"{spec.name}({a.name}: ...)", a.loc)
+        elif isinstance(a.value, IRTuple) and len(a.value.elements) == 2 and (
+            a.name in pairs or (a.name is None and pair is not None)
+        ):
+            name = a.name or pair
+            for elt, edge in zip(a.value.elements, ("low", "high"), strict=True):
+                check(elt, f"{spec.name}({name}: ...): the {edge} edge", a.loc)
 
 
 def _control_expr_dims(expr: IRExpr) -> Dimensions:

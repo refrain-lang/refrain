@@ -5,6 +5,86 @@ based on [Keep a Changelog](https://keepachangelog.com/), and this
 project adheres to [Semantic Versioning](https://semver.org/) — minor
 bumps are additive; major bumps may break compatibility.
 
+## [Unreleased]
+
+### Added
+
+- **Arithmetic on a control in a primitive's argument.** One control can now
+  drive several related parameters (`docs/SPEC.md` §4.9.7,
+  `docs/PRIMITIVES.md` `bandpass`):
+
+  ```refrain
+  controls { alpha_peak = frequency { default = 10 Hz; range = (7 Hz, 13 Hz) } }
+  ...
+  bandpass(center: alpha_peak,     bandwidth: ratio(1.25), order: 4)   // alpha
+  bandpass(center: alpha_peak / 2, bandwidth: ratio(1.25), order: 4)   // theta
+  bandpass(center: alpha_peak / 4, bandwidth: ratio(1.25), order: 4)   // delta
+  bandpass(band: (alpha_peak - 2 Hz, alpha_peak + 2 Hz), order: 4)
+  ```
+
+  - Number literals, numeric controls and `+ - * /` are accepted wherever a
+    single control reference is accepted as an argument: a band centre or
+    edge, `absolute(value:)`, `percentile(target_pct:)`, `sigmoid(midpoint:)`,
+    `smooth(tau:)`, a hold's `duration:`, `ratio(R)`, and a reward
+    component's `weight`.
+  - It runs the way a switch conditional does: the compiler lowers the
+    expression to a computed control (`control/@N`, `computed_controls`), so
+    the slot holds an ordinary `control_ref`. A slot is exactly as live as it
+    is for a plain control. A threshold level, percentile target, sigmoid
+    midpoint, smoothing constant, `hold_for`/`dwell_rearm` duration or weight
+    follows its control mid-session, through the arithmetic. **A filter's band
+    does not:** it is
+    designed when the protocol is compiled, from the control's default or the
+    compile-time `settings` value, and a run-time `set_control` moves none of
+    the bands derived from a control — so they cannot drift apart.
+  - No new wire version: such a document is tagged IR-JSON `"0.10"`, and a
+    0.31 Rust core runs it as it stands, with the one exception of a
+    `coherence` band (under Fixed). Only an expression in a fixed argument
+    slot is lowered; control arithmetic as a stream operand
+    (`"emg" / (margin * 2)`) keeps the document it had, and every protocol in
+    `examples/`, `bench/protocols/` and the refrain-protocols library compiles
+    to the same bytes as before.
+  - New golden vectors: `micro_17_control_arith` and the
+    `micro_17_control_arith_retune` schedule (`refrain-core/tests/control_arith.rs`).
+
+### Fixed
+
+- **Arithmetic on a control in an argument no longer crashes the engine.**
+  `bandpass(center: alpha_peak / 2, ...)`, `bandpass(band: (f * 0.8, f * 1.2))`,
+  `absolute(value: limit * 2)`, `dwell(..., duration: settle * 2)` and the
+  like resolved cleanly and then raised a `TypeError` naming `IRBinaryOp` when
+  the evaluator built the filter, on both backends (the Python engine is
+  constructed first under `backend="rust"`); a reward `weight = w * 2` ran on
+  the Python engine and stopped the Rust core at construction. All of these
+  now run, identically on both engines (above).
+- **A control in a `coherence` band runs on the Rust core.**
+  `coherence(..., band: (lo_hz, hi_hz))` with a control for an edge ran on the
+  Python engine and stopped the Rust core at construction (`coherence: band
+  bounds must be numbers`). The core now reads the control at its default, as
+  the Python engine does: like every band, it is fixed when the protocol is
+  compiled. This is the one Rust-core change in this release.
+
+### Changed
+
+- **A band centre or edge must be a frequency, checked at resolve time.** The
+  registry always declared `bandpass(center:)` and the `band` of `bandpass`,
+  `bandpower`, `coherence` and `band_envelope` as frequencies; nothing
+  enforced it. `center: 5 uV`, `center: <a voltage control>` and
+  `band: (250 ms, 12 Hz)` used to run as that many Hz and are now a
+  `ResolveError` naming the slot and the line, as is arithmetic that does not
+  come out in Hz (`alpha_peak * alpha_peak`) and a stream, call or run-time
+  condition in a band slot. A bare number is still read as Hz. No protocol in
+  this repository or in refrain-protocols is affected.
+- **Arithmetic in an argument may not convert between durations and
+  frequencies** (`1 / settle`, `alpha_peak * settle`): a duration is counted in
+  milliseconds and a frequency in Hz, so the value would be a thousand times
+  off while the dimensions checked. Refused at resolve time; this includes the
+  branches of a switch conditional, where it was previously accepted.
+- **The Nyquist check reads controls.** A band edge given as a control, or as
+  arithmetic on one, is checked against Nyquist at the declared defaults
+  (which hold any compile-time `settings`) when the protocol resolves, like a
+  literal edge. It used to surface only when an evaluator was built.
+
 ## [0.31.0] — 2026-12-07
 
 ### Added

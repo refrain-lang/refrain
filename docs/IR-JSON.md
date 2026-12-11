@@ -29,8 +29,9 @@ whose hold forgives a dip (§3.4 below), whose inhibit is labelled
 than `1.0` (§3.6 below), or whose block re-seeds a control at its boundary
 (§3.7 below). `"0.7"` and `"0.8"` carry an artifact-labelled `flag()` and an
 inhibit `exempt` list (`docs/SPEC.md` §4.6), `"0.9"` an inhibit whose
-action is `hold` (§3.8 below), and `"0.10"` a run-time switch: computed
-controls or a seed `live_when` (§3.9 below). Versions are compared by
+action is `hold` (§3.8 below), and `"0.10"` computed controls — a run-time
+switch, or arithmetic on controls in a fixed argument slot — or a seed
+`live_when` (§3.9 below). Versions are compared by
 membership only, never as strings — `"0.10"` sorts before `"0.9"` as text. Each version's schema is a
 superset of the previous one's fields. This document otherwise describes the
 `"0.1"` shape; §3.1 through §3.7 cover the `"0.3"`, `"0.4"`, `"0.5"` and
@@ -681,6 +682,41 @@ advisor note. `set_control` on a `boolean` accepts exactly 1.0 or 0.0; on a
 computed name (`@N`) it is an unknown-control error. Output is muted while any
 seed latch has failed closed **and** its `live_when` (absent = true) evaluates
 non-zero now.
+
+**Arithmetic with no switch.** The same lowering applies to arithmetic
+on controls in a fixed argument slot (`docs/SPEC.md` §4.9.7):
+`bandpass(center: alpha_peak / 2, ...)`, `absolute(value: floor_uv * 2)`, a
+reward `weight`. The slot is the same `control_ref` to `control/@N`, and the
+entry's `expr` is a `binop` tree with no `conditional` in it — nothing an
+engine that implements this section has not already met inside a switch's
+branch, so the version stays `"0.10"` and a 0.31 core runs such a document
+unchanged. (One exception: a 0.31 core reads a `coherence` band's edges as
+`number` nodes only and refuses a `control_ref` there, computed or declared;
+later cores read it at its `default`.) From `bench/protocols/micro_17_control_arith.refrain`:
+
+```json
+"computed_controls": {
+  "@1": {
+    "expr": {
+      "node": "binop", "op": "/",
+      "left":  { "node": "control_ref", "target": "control/alpha_peak", "default": 10.0,
+                 "dims": { "time": -1, "voltage": 0 } },
+      "right": { "node": "number", "value": 2.0, "dims": { "time": 0, "voltage": 0 }, "unit": null },
+      "stream_type": { "value_kind": "scalar",
+                       "dimensions": { "time": -1, "voltage": 0 }, "vector_size": null }
+    },
+    "default": 5.0,
+    "dims": { "time": -1, "voltage": 0 }
+  }
+}
+```
+
+Where the slot is baked into coefficients — a filter's band — the `coeffs`
+beside it are designed from the computed control's `default`, and the runtime
+contract below changes nothing about that: re-evaluating `@1` after
+`set_control("alpha_peak", ...)` routes a new value to a stage that has no
+live binding for it, exactly as for a plain `center: alpha_peak`. A band moves
+only when the document is compiled again.
 
 **Version gate.** `_protocol_ir_version()` returns `"0.10"` ahead of every other
 test when `computed_controls` is non-empty or some seed has a `live_when`. A

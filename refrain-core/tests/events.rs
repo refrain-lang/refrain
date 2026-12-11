@@ -200,6 +200,15 @@ fn micro_09_inhibit_events_equivalent() {
 }
 
 #[test]
+fn micro_17_control_arith_events_equivalent() {
+    // A dwell whose duration is `settle * 2` and whose condition reads an
+    // absolute level of `floor_uv * 2` and a percentile target of
+    // `reward_pct / 2 + 10`: the chimes land where Python's do only if every
+    // computed default reached its slot.
+    run_events("micro_17_control_arith");
+}
+
+#[test]
 fn realistic_smr_events_equivalent() {
     run_events("realistic_smr");
 }

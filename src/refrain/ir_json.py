@@ -286,6 +286,11 @@ def _protocol_ir_version(
     engine would deserialize the ref as a constant at its default and never
     follow a switch flip — the protocol would run in one position forever —
     and would mute a session for a failed seed whose guard is switched off.
+    Arithmetic on controls in a fixed argument slot (`center: alpha_peak / 2`,
+    SPEC §4.9.7) is lowered to a computed control too and emits v0.10 for the
+    same reason: a 0.9 engine would hold `absolute(value: limit * 2)` at its
+    default while the host retuned `limit`. No protocol that emitted before
+    is affected — such a document used to fail when its filter was built.
     A boolean control that nothing lowers (declared, or read only where it
     lowers to nothing) leaves the version where it was. Version tags are
     compared by membership only, never as strings: "0.10" < "0.9" as text.
@@ -832,10 +837,11 @@ def ir_to_json_obj(ir: IRProtocol, *, sample_rate_hz: float | None = None) -> di
     # not the `requires` declaration, which the protocol may omit.
     channels = effective_channels(ir)
     defaults = control_defaults(ir)
-    # Lower every switch-holding control expression to a computed control
-    # (SPEC §4.9.6) — the same function the Python evaluator runs, so both
-    # engines see the same `control/@N` names, order and defaults. A protocol
-    # with no switch conditional comes back unchanged (the same object).
+    # Lower every switch-holding control expression, and control arithmetic
+    # in a fixed argument slot, to a computed control (SPEC §4.9.6, §4.9.7) —
+    # the same function the Python evaluator runs, so both engines see the
+    # same `control/@N` names, order and defaults. A protocol with neither
+    # comes back unchanged (the same object).
     ir, computed = lower_protocol(ir, defaults)
     controls = dict(defaults)
     for cc in computed.values():

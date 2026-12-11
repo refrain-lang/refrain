@@ -88,6 +88,12 @@
   ]
  },
  "micro_16_band_envelope_weighted.ir.json": {},
+ "micro_17_control_arith.ir.json": {
+  "": [
+   null,
+   null
+  ]
+ },
  "micro_passthrough_identity.ir.json": {},
  "output_dwell_event.ir.json": {},
  "output_dwell_rearm.ir.json": {},

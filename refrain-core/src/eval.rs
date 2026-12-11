@@ -3394,6 +3394,15 @@ fn build_node(e: &Expr, ctx: &mut BuildCtx) -> CNode {
 
 /// Read a `band: (low, high)` arg — a tuple of two `number` nodes. The band is
 /// not baked into `coeffs` (it is cheap to read here), matching the IR-JSON.
+///
+/// An edge may also be a `control_ref` — a frequency control, or the computed
+/// control an edge written as arithmetic lowers to (`band: (f - 2 Hz, f + 2
+/// Hz)`, SPEC §4.9.7). It is read at its `default` and no binding is
+/// registered: a band is fixed when the protocol is compiled, here as for the
+/// filters whose coefficients Python bakes, and the Python `CoherenceImpl`
+/// takes its band once at construction too. Before this arm a control in a
+/// coherence band ran on the Python engine and stopped this one at
+/// construction.
 fn band_arg(args: &[crate::ir::Arg]) -> (f64, f64) {
     let tuple = args
         .iter()
@@ -3404,7 +3413,8 @@ fn band_arg(args: &[crate::ir::Arg]) -> (f64, f64) {
         Expr::Tuple { elements } | Expr::Array { elements } if elements.len() == 2 => {
             let num = |e: &Expr| match e {
                 Expr::Number { value } => *value,
-                _ => panic!("coherence: band bounds must be numbers"),
+                Expr::ControlRef { default, .. } => *default,
+                _ => panic!("coherence: band bounds must be numbers or control refs"),
             };
             (num(&elements[0]), num(&elements[1]))
         }

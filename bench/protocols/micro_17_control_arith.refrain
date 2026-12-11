@@ -1,0 +1,115 @@
+// micro_17_control_arith.refrain
+// Parity fixture for arithmetic on controls in a primitive's fixed argument
+// slots (SPEC §4.9.7). Each such expression lowers to a computed control
+// (`control/@N`, IR-JSON 0.10): the slot holds an ordinary control_ref and the
+// expression travels beside the document, so the Rust core needs no per-slot
+// code — it must only reproduce what the Python evaluator does with the same
+// document.
+//
+// Two kinds of slot are covered on purpose, because they behave differently
+// when a control is changed:
+//
+//   Fixed when compiled — a filter's band. `alpha_peak` drives three bands:
+//   alpha at the peak (a plain control_ref, the form that always worked),
+//   theta at half of it (`center: alpha_peak / 2`) and delta at a quarter,
+//   written as explicit edges (`band: (alpha_peak / 4 - 0.5 Hz, ...)`). The
+//   coefficients are baked from the computed defaults (5 Hz; 2 to 3 Hz), and
+//   a run-time set_control("alpha_peak") moves none of the three.
+//
+//   Live — a threshold level (`absolute(value: floor_uv * 2)`), a percentile
+//   target (`reward_pct / 2 + 10`), a smoothing constant (`settle + 125 ms`)
+//   and a sigmoid midpoint (`floor_uv - 0.8 uV`). Each follows its control
+//   mid-session exactly as a plain control_ref in the same slot does.
+//
+// The dwell's `duration: settle * 2` is a third case, and the rule is the same
+// one: as live as a plain control makes the slot. A `dwell` reads its duration
+// once (unlike `hold_for` and `dwell_rearm`), so it is 200 ms throughout.
+//
+// DEGENERACY TRAP (see micro_12): the constants are chosen against the
+// generated fixture so the dwell condition is true for part of the run and
+// false for the rest, and the sigmoid swings through its transition region
+// rather than pinning at 0 or 1.
+protocol "micro_17_control_arith" {
+  meta { description = "arithmetic on controls in fixed argument slots: harmonic bands from one peak, and live slots" }
+
+  requires { sample_rate = ">= 256 Hz"; channels = ["Cz"] }
+
+  input "raw" { montage = referential(active: "Cz", reference: "device") }
+
+  derive "alpha" {
+    from = "raw"
+    pipeline = [
+      bandpass(center: alpha_peak, bandwidth: ratio(1.25), order: 4),
+      hilbert(),
+      magnitude(),
+      smooth(tau: settle + 125 ms),
+    ]
+  }
+
+  derive "theta" {
+    from = "raw"
+    pipeline = [
+      bandpass(center: alpha_peak / 2, bandwidth: ratio(1.25), order: 4),
+      hilbert(),
+      magnitude(),
+      smooth(tau: 250 ms),
+    ]
+  }
+
+  derive "delta" {
+    from = "raw"
+    pipeline = [
+      bandpass(band: (alpha_peak / 4 - 0.5 Hz, alpha_peak / 4 + 0.5 Hz), order: 4),
+      hilbert(),
+      magnitude(),
+      smooth(tau: 250 ms),
+    ]
+  }
+
+  threshold "alpha_t" { signal = "alpha"; type = absolute(value: floor_uv * 2) }
+  threshold "theta_t" {
+    signal = "theta"
+    type   = percentile(target_pct: reward_pct / 2 + 10, window: 4 s)
+  }
+
+  reward {
+    event = dwell(
+      condition: all_of([above("alpha", "alpha_t"), above("theta", "theta_t")]),
+      duration: settle * 2
+    )
+    continuous = sigmoid("theta" - "delta", midpoint: floor_uv - 0.8 uV, steepness: 2)
+  }
+
+  controls {
+    alpha_peak = frequency {
+      default = 10 Hz
+      range   = (7 Hz, 13 Hz)
+      label   = "Individual alpha peak"
+    }
+    floor_uv = voltage {
+      default      = 0.8 uV
+      range        = (0.2 uV, 10 uV)
+      label        = "Alpha floor (half the threshold)"
+      live_tunable = true
+    }
+    reward_pct = percent {
+      default      = 60
+      range        = (20, 90)
+      label        = "Theta reward percentile (twice the target, less 20)"
+      live_tunable = true
+    }
+    settle = duration {
+      default      = 100 ms
+      range        = (50 ms, 1 s)
+      label        = "Settle time (half the hold)"
+      live_tunable = true
+    }
+  }
+
+  output {
+    audio_chime = reward.event
+    audio_gain  = reward.continuous
+  }
+
+  session { phases = [ phase { name = "run"; duration = 16 s } ] }
+}
